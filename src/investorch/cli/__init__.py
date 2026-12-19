@@ -195,6 +195,20 @@ def _command_index(argv: list[str], start: int = 0) -> int:
     return index
 
 
+def _web_redirect(arguments: list[str]) -> str:
+    """Carry a valid port forward without reflecting arbitrary input."""
+    for index, value in enumerate(arguments):
+        if value == "--port" and index + 1 < len(arguments):
+            port = arguments[index + 1]
+        elif value.startswith("--port="):
+            port = value.split("=", 1)[1]
+        else:
+            continue
+        if len(port) <= 5 and port.isascii() and port.isdecimal() and 1 <= int(port) <= 65535:
+            return f"web --port {int(port)}"
+    return "web"
+
+
 def _run(argv: list[str]) -> int:
     parser = _parser()
     if not argv:
@@ -214,7 +228,7 @@ def _run(argv: list[str]) -> int:
     ):
         replacement = "migrate sessions" if command == "migrate" else command
         if command == "web":
-            replacement += " --port 8000"
+            replacement = _web_redirect(argv[index + 1 :])
         raise CliError(
             "MOVED_TO_HARNESS", f"This client moved to investorch-harness. Use investorch-agent {replacement}."
         )

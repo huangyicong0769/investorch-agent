@@ -23,16 +23,19 @@ def run_cli(tmp_path, *arguments, stdin=None):
     "args,redirect",
     [
         (["--plain"], "investorch-agent --plain"),
-        (["--json", "web"], "investorch-agent web"),
+        (["--json", "web"], "investorch-agent web."),
         (["--root", "/example", "migrate", "sessions"], "investorch-agent migrate sessions"),
         (["--update"], "investorch-agent --update"),
-        (["web", "--port", "1234"], "investorch-agent web --port"),
+        (["web", "--port", "1234"], "investorch-agent web --port 1234."),
+        (["web", "--port=4321"], "investorch-agent web --port 4321."),
+        (["web", "--port", "private-sentinel"], "investorch-agent web."),
         (["migrate", "sessions", "--dry-run"], "investorch-agent migrate sessions"),
     ],
 )
 def test_moved_clients_never_create_an_instance(tmp_path, args, redirect):
     result = run_cli(tmp_path, *args, "--json")
     assert result.returncode == 2
+    assert "private-sentinel" not in result.stdout + result.stderr
     assert redirect in json.loads(result.stdout)["error"]["message"]
     assert not (tmp_path / "home/.investorch").exists()
 
