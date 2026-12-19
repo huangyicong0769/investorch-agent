@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -274,6 +275,9 @@ def _failure(error: Exception) -> CliError:
 def main(argv: list[str]) -> int:
     try:
         return _run(argv)
+    except BrokenPipeError:
+        # The receiver is gone. A second JSON document cannot reach it either.
+        raise
     except Exception as error:
         failure = _failure(error)
         if "--json" in argv:
@@ -293,4 +297,14 @@ def entrypoint() -> None:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="strict" if stream is not sys.stderr else "backslashreplace")
-    raise SystemExit(main(sys.argv[1:]))
+    try:
+        code = main(sys.argv[1:])
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # A buffered receipt can fail after commit. Keep Python's shutdown
+        # flush from replacing the unknown-outcome exit code with 120.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        print("Output pipe closed. Check the ledger or saved results before retrying.", file=sys.stderr)
+        code = 1
+    raise SystemExit(code)

@@ -1,6 +1,7 @@
 """Check Core portfolio commands against their own receipts and persisted records."""
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -221,6 +222,41 @@ async def test_bad_or_incomplete_inputs_never_append(tmp_path):
     invoke(tmp_path, "update", p.id, "--description", "value", "--clear-description", status=2)
     invoke(tmp_path, "update", p.id, "--strategy-path", "a.py", status=2)
     assert await ops.list_ledger(p.id) == []
+
+
+@pytest.mark.parametrize("options", [[], ["-u"]], ids=["buffered", "unbuffered"])
+async def test_lost_stdout_after_commit_requires_readback_without_repeating_the_write(tmp_path, options):
+    ops = api.init_core(root=tmp_path).portfolios
+    portfolio = await ops.create(name="A", base_currency="CNY")
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as output:
+        result = subprocess.run(
+            [
+                sys.executable,
+                *options,
+                "-m",
+                "investorch",
+                "portfolio",
+                "cash-flow",
+                portfolio.id,
+                "--input",
+                "-",
+                "--root",
+                str(tmp_path),
+                "--json",
+            ],
+            stdout=output,
+            stderr=subprocess.PIPE,
+            input='{"amount":"9.001"}',
+            text=True,
+            timeout=20,
+        )
+    assert result.returncode == 1
+    assert "Check the ledger" in result.stderr and "BrokenPipeError" not in result.stderr
+    ledger = invoke(tmp_path, "ledger", portfolio.id)
+    assert ledger["total"] == 1 and ledger["entries"][0]["sequence"] == 1
+    assert (await ops.get_state(portfolio.id)).cash == {"CNY": Decimal("9.001")}
 
 
 @pytest.mark.parametrize(
