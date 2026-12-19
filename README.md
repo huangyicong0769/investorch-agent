@@ -1,165 +1,39 @@
-# InvestOrch Agent
+# InvestOrch
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Command reference](docs/CLI.md) · [Python API](docs/API.md) · [Upgrade from 0.3.3](docs/Upgrade.md)
 
-InvestOrch Agent is a local-first, human-in-the-loop investment orchestration agent for an individual investor. Its long-term goal is to support the full path from research, strategy development, and backtesting to portfolio decisions, trading, position monitoring, and review.
+InvestOrch keeps a local investment ledger and runs daily stock backtests with RQAlpha. Use the `investorch` command from a terminal or a shell-capable agent, or import `investorch.api` in Python. The business tools work offline with local data and require no model account.
 
-## Features
+**Upgrading to 0.4.0?** Running `investorch` now shows help. The original console and Web UI use `investorch-agent` from the separate `investorch-harness` package. Stop all writers, keep a private copy of the entire old root and follow the [upgrade guide](docs/Upgrade.md) before opening existing data. `investorch backup create` now saves **business data only**.
 
-- Web and [Textual](https://github.com/Textualize/textual) TUI clients, plus a diagnostic plain console.
-- Multi-agent task delegation and parallel research, with subagent progress, conversation and results accessible from Web.
-- API-key or ChatGPT model connections, with model and reasoning-effort choices for each conversation.
-- Persistent conversations, archive/restore and history forks, with context compaction for long tasks.
-- Workspace file editing, image conversations, command execution and task planning.
-- [RQAlpha](https://github.com/ricequant/rqalpha) daily stock backtesting. [CNEquity](https://github.com/rootSunc/cnequity) integration is retained; release packages do not install CNEquity.
-- Portfolio records for confirmed trades, cash flows, holdings and cash, with an auditable Ledger.
-- Reusable Skills and external MCP integrations.
-- Model usage, failure diagnostics, local backup and recovery.
+## Try a local ledger
 
-Broker/account mirroring, a QMT gateway, live trading and a unified investment data layer remain future work. See the [Product Roadmap](docs/InvestOrch_Agent_Product_Roadmap.md).
+Use Python 3.12–3.14 on macOS or Linux. From a source checkout, install the locked development environment with `uv sync --locked --dev` and activate it with `source .venv/bin/activate`. To install a built wheel as a standalone tool, run `uv tool install /absolute/path/to/investorch-0.4.0-py3-none-any.whl`.
 
-## Compatibility
-
-The core supports macOS and Linux. Agent shell-command execution supports macOS only. Existing installations should follow [Upgrade](docs/Upgrade.md) before changing versions.
-
-Conversations, configuration and generated files are stored locally. Configured model providers and MCP services receive the content needed for their calls. Web listens on loopback only.
-
-## Requirements
-
-- Python 3.12–3.14 (`>=3.12,<3.15`)
-- [uv](https://docs.astral.sh/uv/)
-- A Responses-compatible API-key connection, or an eligible ChatGPT account authorizing plan usage
-
-The installation commands below select Python 3.12.
-
-## Installation
-
-### PyPI
-
-Install InvestOrch Agent as a uv-managed tool:
+The following example uses a new temporary directory. It records a fictional completed trade locally. It never sends an order.
 
 ```bash
-uv tool install --python 3.12 investorch
-investorch web
+ROOT="$(mktemp -d)"
+investorch init --root "$ROOT" --json
+P="$(investorch portfolio create --name Demo --base-currency CNY --root "$ROOT" --json |
+    uv run --no-project python -c 'import json,sys; print(json.load(sys.stdin)["data"]["portfolio"]["portfolio_id"])')"
+printf '%s\n' '{"cash":"10000.00","effective_at":"2025-01-03T15:00:00+08:00"}' |
+    investorch portfolio initialize "$P" --input - --root "$ROOT" --json
+printf '%s\n' '{"code":"600000","market":"SH","side":"BUY","quantity":"100","price":"10.20","commission":"5.00","tax":"0","other_fee":"0","effective_at":"2025-01-06T15:00:00+08:00"}' |
+    investorch portfolio trade "$P" --input - --root "$ROOT" --json
+investorch portfolio show "$P" --root "$ROOT" --json
+investorch portfolio ledger "$P" --limit 1 --root "$ROOT" --json
 ```
 
-The installed command is `investorch`. For an existing installation, follow the backup and preflight steps before replacing it. The guide covers manual conversion for legacy `[models.<role>]` configuration. [Upgrade](docs/Upgrade.md)
+The second entry leaves 8,975.00 CNY in cash and 100 shares with a total cost of 1,025.00 CNY. Use decimal strings for ledger amounts. Include fees even when zero. Read back the ledger by ID before retrying an interrupted write.
 
-### Source checkout
+## Workflows
 
-Clone the default branch and install its locked dependencies.
+- **Portfolio accounting** supports opening balances, realized trades, income, flows, adjustments, paired transfers, append-only corrections and archive or restore. See the [domain model](docs/Portfolio_Domain_Model.md) and [storage rules](docs/Portfolio_Persistence.md).
+- **Backtests** inspect a local bundle, run a trusted Workspace strategy and reopen saved runs. Review effective inputs, trades and diagnostics before interpreting a result. [Configuration](docs/Configuration.md) covers paths, overrides and optional CNEquity support.
+- **Maintenance** includes read-only diagnostics, explicit instance adoption, schema migration and [offline backup and recovery](docs/Backup_and_Recovery.md). The default root is `~/.investorch`. Use an absolute `--root` for a separate instance.
+- **Agent workflows** live in [investorch-skills](https://github.com/huangyicong0769/investorch-skills). They use the same public commands. [InvestOrch Harness](https://github.com/huangyicong0769/investorch-harness) maintains the original Agent runtime, TUI, Web client and sessions separately.
 
-```bash
-git clone https://github.com/huangyicong0769/investorch-agent.git
-cd investorch-agent
-uv sync --locked --python 3.12
-```
+Run `investorch version --json` for capabilities, `investorch portfolio --help` for commands and `investorch doctor --json` for business checks. Keep writers sequential during archive and accounting changes. A local shell has the user's file permissions. Confirm mutations and the execution of trusted Python in the calling host.
 
-The examples below use `uv run --locked investorch`. For a tool installation, omit `uv run --locked` and start each command with `investorch`.
-
-### Release wheel
-
-Download the wheel and `SHA256SUMS` into the same directory from the [latest GitHub release](https://github.com/huangyicong0769/investorch-agent/releases/latest).
-
-Replace `X.Y.Z` with the version in the downloaded filename and run the checksum command for your platform.
-
-```bash
-wheel=./investorch-X.Y.Z-py3-none-any.whl
-
-# macOS
-awk -v wheel="$wheel" '$2 == wheel' SHA256SUMS | shasum -a 256 -c -
-# Linux
-awk -v wheel="$wheel" '$2 == wheel' SHA256SUMS | sha256sum -c -
-```
-
-Install the wheel after verification succeeds.
-
-```bash
-uv tool install --python 3.12 "$wheel"
-```
-
-A wheel includes the production Web bundle and needs no Node.js runtime. To build a wheel from source, use `uv build --no-sources`; rebuild the Web bundle first when changing frontend code.
-
-## First run
-
-Start Web:
-
-```bash
-uv run --locked investorch web
-```
-
-Open <http://127.0.0.1:1334> and complete Setup. Add an API-key connection or choose **Continue with ChatGPT**, then select the initial Agent models. ChatGPT-only setups need no API key. You can test the connection before opening Chats; later changes are available in Settings.
-
-After setup, start the TUI or diagnostic plain console:
-
-```bash
-uv run --locked investorch
-uv run --locked investorch --plain
-```
-
-## Frontend development
-
-Use the Node.js version pinned in `frontend/.node-version` for frontend development. Run the Python Web server, then start Vite in another terminal:
-
-```bash
-cd frontend
-npm ci
-npm run dev
-```
-
-Before packaging a frontend change:
-
-```bash
-npm run typecheck
-npm run lint
-npm run build
-```
-
-`npm run build` replaces the committed production bundle in `src/investorch/web/static`. Node.js is not required to run an already built wheel.
-
-## Verification and packaging
-
-```bash
-uv run --locked ruff format --check .
-uv run --locked ruff check .
-uv run --locked pytest
-uv build --no-sources
-```
-
-## Third-party foundations
-
-InvestOrch Agent is built on these projects:
-
-- [OpenAI Agents SDK](https://github.com/openai/openai-agents-python) for Agent execution, Tools, sessions, HITL, and MCP integration.
-- [RQAlpha](https://github.com/ricequant/rqalpha) for backtesting.
-- [CNEquity](https://github.com/rootSunc/cnequity) as the optional A-share data backend.
-- [FastAPI](https://github.com/fastapi/fastapi), [React](https://github.com/facebook/react), and [Vite](https://github.com/vitejs/vite) for the Web client.
-- [Textual](https://github.com/Textualize/textual) for the TUI.
-- [uv](https://github.com/astral-sh/uv) for Python environment, lockfile, and package workflows.
-
-InvestOrch Agent's own code and documentation are licensed under [Apache-2.0](LICENSE). Third-party components retain their own licenses. In particular, RQAlpha and its RQRisk dependency use project-specific terms for their defined non-commercial and commercial uses; InvestOrch Agent's license does not override those terms. See [Third-party notices](THIRD_PARTY_NOTICES.md) for details and the bundled Web client license inventory.
-
-## Human-AI development collaboration
-
-InvestOrch Agent is a human-led personal research project developed with AI assistance. A solo developer has limited time, knowledge, and engineering capacity, so AI helps extend the work that can be done in research, design, implementation, and validation. The owner remains deeply involved in product design, investment-domain modeling, architecture, safety boundaries, and key code.
-
-- The owner defines the product direction, makes investment-domain and architecture decisions, writes key code, and performs final review and acceptance.
-- AI assists with codebase investigation, design discussion, implementation, testing, and documentation.
-- Unclear requirements are discussed before implementation, and accepted changes remain subject to human review.
-
-## Documentation
-
-- [Release notes](docs/releases/).
-- [Maintainer release procedure](docs/Publishing.md): review, GitHub releases and PyPI publishing.
-- [Configuration](docs/Configuration.md), [Upgrade](docs/Upgrade.md) and [Backup and Recovery](docs/Backup_and_Recovery.md).
-- [Architecture](docs/InvestOrch_Agent_Architecture.md): the implemented system and current boundaries.
-- [Runtime / Session Execution Model](docs/Runtime_Session_Execution_Model.md): lifecycle and concurrency rules.
-- [Product Roadmap](docs/InvestOrch_Agent_Product_Roadmap.md): confirmed directions, open decisions, and candidate themes.
-
-## Investment disclaimer
-
-InvestOrch Agent is a personal research and software project. It does not provide investment, legal, tax, or accounting advice, and it does not recommend or solicit any security or transaction.
-
-Market data, third-party data, model output, calculations, and backtests may be inaccurate, incomplete, delayed, or affected by assumptions and hindsight. Historical and backtested performance does not indicate future results.
-
-Independently verify data and outputs before acting. You are responsible for investment decisions, credentials, configuration, regulatory compliance, and any resulting gains or losses. Test with non-production accounts and environments before connecting real capital.
+See [0.4.0 changes](docs/releases/0.4.0.md), [tests](tests/README.md), [publishing](docs/Publishing.md), [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). RQAlpha and RQRisk have their own license terms.

@@ -1,215 +1,62 @@
-# 模型连接与 Session 模型
+# 业务配置
 
-[English](Configuration.md)
+[English](Configuration.md) · [命令参考](CLI.md) · [升级](Upgrade.zh-CN.md)
 
-## 两层配置
+## 实例与目录
 
-- `models.<id>` 注册命名的 API key 或 ChatGPT 连接。
-- `agents.<role>` 选择连接、真实模型 ID、推理强度与上下文窗口。内置角色包括 `main`、`title`、`activity`、`permission` 和 `compact`。Skill Review 共用 `permission`，Spawn 默认继承父 Run。
+默认目录为 `~/.investorch`。命令行用 `--root /绝对路径` 选择实例，Python 使用 `open_core(root=...)`。全新实例用 `investorch init` 创建，工作区和状态目录可以在初始化时指定。
 
-`[agents.title]` 可选，用于在主回答完成后为仍无标题的 Session 命名。未配置时，Title Agent 使用该 Run 的模型。主模型一旦返回有效标题，界面立即更新并省去辅助请求。
-
-连接 ID 只使用字母、数字、下划线和连字符。推理强度支持 `none/minimal/low/medium/high/xhigh/max`，具体模型也必须支持所选等级。API 连接允许手填真实模型 ID；ChatGPT 从所选账号目录选择，请求使用目录 slug。
-
-有效窗口始终是正整数。Main 必须明确填写；辅助角色只有在连接与真实模型都与 Main 相同时才能省略并继承。Session/Spawn 不改变模型时可继承窗口；改变模型名必须重新指定窗口；跨连接必须同时指定名字、effort、窗口。窗口来自模型文档或可信目录，应用不会根据名称猜测。
-
-## API key 完整示例
-
-调用前请填写 API key、模型 ID 和实际窗口。`128000` 是示例值。
-
-```toml
-[models.openai_api]
-type = "openai_compatible"
-base_url = "https://api.openai.com/v1"
-api_key_secret = "OPENAI_API_KEY"
-
-[agents.main]
-model = "openai_api"
-name = "replace-with-provider-model-id"
-reasoning_effort = "high"
-context_window_tokens = 128000
-
-[agents.activity]
-model = "openai_api"
-name = "replace-with-provider-model-id"
-reasoning_effort = "none"
-context_window_tokens = 128000
-
-[agents.permission]
-model = "openai_api"
-name = "replace-with-provider-model-id"
-reasoning_effort = "high"
-context_window_tokens = 128000
-
-[agents.compact]
-model = "openai_api"
-name = "replace-with-provider-model-id"
-reasoning_effort = "high"
-context_window_tokens = 128000
-
-[secrets]
-OPENAI_API_KEY = "replace-locally-with-your-api-key"
+```bash
+ROOT="$(mktemp -d)"
+investorch init --root "$ROOT" --workspace research/files --state local/book
+investorch config show --root "$ROOT" --json
+investorch config schema --json
+investorch config set portfolio_tools.default_ledger_limit --value-json 50 --root "$ROOT" --json
+investorch config show portfolio_tools.default_ledger_limit --root "$ROOT" --json
+investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --json
 ```
 
-## DeepSeek Flash
+`config show` 显示配置文件、解析后的路径和生效值。未初始化时也能用 `config schema` 查询配置约束。`--value-json` 接收一个 JSON 值，路径示例为 `--value-json '"studies/runs"'`。保存前校验整份配置，保留原注释。若读取后文件已被其他进程修改，保存会中止。长期运行的调用方应重新打开实例以采用新默认值。
 
-在 Web Setup 或 Settings 选择 **DeepSeek API key**。Responses 适配器识别 `type = "deepseek"`，也识别 API 地址为 `https://api.deepseek.com` 或 `https://api.deepseek.com/v1` 的既有 OpenAI-compatible 连接。新 Agent 选择直连 DeepSeek 时，默认模型为 `deepseek-flash`，上下文窗口为 1,048,576 tokens。
+`core.toml` 使用 `format_version = 1`，只保存业务设置。未写入的字段采用下表默认值。模型、密钥、权限、会话与 MCP 设置由可选宿主管理。常规业务命令不读取 `investorch.toml`。[接管](Upgrade.zh-CN.md)只提取一次旧配置中的业务字段，以后宿主从 Core 读取生效值。
 
-```toml
-[models.deepseek]
-type = "deepseek"
+| 字段 | 默认值 | 路径基准或含义 |
+| --- | --- | --- |
+| `paths.workspace` | `workspace` | 相对实例根目录，保存策略、研究输入和回测结果 |
+| `paths.state` | `state` | 相对实例根目录，组合库为其下的 `portfolio.db` |
+| `portfolio_tools.default_ledger_limit` | 200 | 正整数，不得超过上限。宿主 Web 视图显式请求 50 条 |
+| `portfolio_tools.max_ledger_limit` | 1000 | 单次查询的流水上限 |
+| `cnequity.config_path` | `configs/cnequity.toml` | 相对实例根目录，指向单独管理的数据源配置 |
+| `backtest.rqalpha_bundle_dir` | `.rqalpha/bundle` | 相对实例根目录，保存原生本地行情 |
+| `backtest.artifact_dir` | `backtests` | 相对工作区，每次回测建立独立子目录 |
+| `backtest.use_cnequity` | `false` | 使用可选数据源，需要另行安装并配置兼容版本 |
+| `backtest.default_initial_cash` | 1000000 | 股票账户初始现金，取有限正数 |
+| `backtest.inspect_max_symbols` | 1000 | 单次行情检查的标的数上限 |
+| `backtest.max_log_preview_chars` | 32768 | 回执中警告和错误预览的字符数上限 |
 
-[agents.main]
-model = "deepseek"
-reasoning_effort = "high"
+实例根目录可以是符号链接。InvestOrch 先解析根目录，再定位各个相对路径。工作区和状态目录也可以使用链接，目标必须位于实际的实例根目录内，彼此独立且不能嵌套。行情和回测路径使用链接时，也按目标位置检查各自的上级目录限制。
 
-[agents.activity]
-model = "deepseek"
+避免仅大小写或 Unicode 规范化形式不同的别名及保留文件名。移动目录要先停写，保存完整副本，在独立副本上核对新布局。`config set` 不负责搬迁数据。
 
-[agents.permission]
-model = "deepseek"
+可选的 `archive_exclusions` 记录接管时提取的后台任务相对目录。宿主还可通过 Core 登记后续使用过的目录，包括临时覆盖值，保存在 `<state>/workspace-exclusions.json`。请把后台目录与策略、结果、`skills`、`MEMORY.md` 分开。详见[备份范围](Backup_and_Recovery.zh-CN.md)。
 
-[agents.compact]
-model = "deepseek"
+## 回测复现
 
-[secrets]
-DEEPSEEK_API_KEY = "replace-locally-with-your-api-key"
-```
+将可信的 RQAlpha 6.4.2 行情包放进配置目录。以新建的默认布局为例，在同一环境中安装引擎后可单独运行 `rqalpha download-bundle -d "$ROOT/.rqalpha"` 联网下载行情。用 `investorch backtest inspect --root "$ROOT" --json` 检查目录和实际覆盖。CNEquity 需另行安装，`investorch --root "$ROOT" data ...` 透传其命令行参数。启用该数据源时无法执行原生行情覆盖检查。
 
-| 能力 | 配置和可用性 |
+`backtest run --parameters FILE` 接收单次实验的 JSON 对象，键名不带 `backtest.` 前缀。省略或填 `null` 时继承默认值。布尔项使用 JSON 布尔值，费率和成本使用有限 JSON 数值。单次覆盖不会修改持久配置。
+
+| `backtest` 下的运行参数 | 默认值 |
 | --- | --- |
-| 原生搜索和 URL 阅读 | Main 的 Flash 文本请求默认启用 `web_search` 和 `read_url`。所有辅助 Agent 默认关闭两项。可在 **Agent Defaults** 按角色设置。Session 模型菜单的改动在下一次 Run 生效，TUI/plain 可用 `/model web off` 为下一次 Run 关闭两项。 |
-| 自动标题 | 未命名 Session 的 Flash 用户 Run 可在 Main 请求中获取标题。首个有效标题立即保存。可在 `[agents.main]` 下设 `auto_title = false` 关闭自动命名。 |
-| 内容审核 | `safety_check = "high"` 启用 Flash 文本请求的输入与输出审核。`"low"` 使用 API 默认检查。 |
-| Pro 与旧模型 | `deepseek-v4-pro` 的 **Web search** 开关启用标准 Responses 搜索工具和进度事件。直连 DeepSeek 时，Flash 的旧别名也可使用 Flash 扩展。 |
+| `stock_t1`、`dividend_tax_enabled`、`validate_price` | `true` |
+| `price_limit`、`volume_limit`、`inactive_limit`、`pit_tax` | `true` |
+| `dividend_reinvestment` | `false` |
+| `capital_gain_tax_rate`、`slippage` | 0.0 |
+| `stock_min_commission` | 5.0 |
+| `stock_commission_multiplier`、`tax_multiplier` | 1.0 |
+| `matching_type` | `"current_bar"` |
+| `slippage_model` | `"PriceRatioSlippage"` |
 
-在 **Agent Defaults** 复制主模型设置时，各辅助角色保留自己的联网开关。Title Agent 始终使用会话历史生成标题，请求省略联网工具。
+撮合以当日日线收盘价为基准，再应用滑点。滑点取值为 [0, 1)，其余费率、成本和乘数均非负。最低佣金设为零后仍有佣金乘数。`pit_tax=false` 使用固定税率，模拟零印花税可设 `tax_multiplier=0`。
 
-思考关闭且请求包含本地工具时，请求会省略原生联网、原生标题及显式安全审核参数。开启思考后可将这些 Flash 能力与本地工具一起使用。没有本地工具的请求支持非思考搜索。结构化输出使用标准 Responses 格式。
-
-DeepSeek Responses 是无状态接口，每次请求都携带上下文。InvestOrch 将图片保留在原始本地工具结果中。开启思考后，含本地函数工具图片的请求也可使用 Flash 的原生搜索、URL 阅读、自动标题和高等级内容审核。
-
-Web 和 TUI 根据返回的事件更新同一条工具调用的状态，并用 `kind` 区分 Flash 的搜索、网页读取和图片搜索。用量面板显示 DeepSeek 返回的计费次数和审核 Token。是否联网由 DeepSeek 决定，失败前执行的操作也可能计费。 [DeepSeek 联网文档](https://api-docs.deepseek.com/guides/web_tools) · [官方定价](https://api-docs.deepseek.com/quick_start/pricing/)
-
-DeepSeek Responses 的 Main 续接会回传原始联网调用及其 ID、`kind` 和 `signature`。输入预算允许时，Compact 保留最近一轮带签名的联网记录。Title Agent 的输入先转换为可移植会话历史，去除 DeepSeek 专用联网条目和推理记录。
-
-在 Python 中以异步上下文管理器调用 `DeepSeekServiceClient.from_config(config, "deepseek")`。文件接口为 `upload_file`、`list_files`、`get_file` 和 `delete_file`，上传默认一小时过期。文本文件或已解析文档用 `input_file(file_id)` 构造 Responses 内容项。独立服务接口为 `ocr`、`transcribe`、`synthesize` 和 `stream_speech`。`stream_speech` 接收异步文本分块，返回音频帧。
-
-## ChatGPT 多账号与混合连接
-
-下例包含两个独立 ChatGPT 连接和一个 API 连接。替换账号目录 slug、API 模型 ID、key 和示例窗口。登录前结构合法，但引用的 ChatGPT 账号必须完成计划额度授权后才能推理。OAuth 凭据由应用在授权成功后写入；不要手造 Token 记录或复制其他应用的 Token。
-
-```toml
-[models.chatgpt_personal]
-type = "chatgpt"
-credentials = "chatgpt_personal"
-
-[models.chatgpt_work]
-type = "chatgpt"
-credentials = "chatgpt_work"
-
-[models.api]
-type = "openai_compatible"
-base_url = "https://api.openai.com/v1"
-api_key_secret = "API_KEY"
-
-[agents.main]
-model = "chatgpt_personal"
-name = "select-personal-account-catalog-slug"
-reasoning_effort = "high"
-context_window_tokens = 128000
-
-[agents.activity]
-model = "api"
-name = "replace-with-provider-model-id"
-reasoning_effort = "none"
-context_window_tokens = 128000
-
-[agents.permission]
-model = "chatgpt_work"
-name = "select-work-account-catalog-slug"
-reasoning_effort = "high"
-context_window_tokens = 128000
-
-[agents.compact]
-model = "chatgpt_personal"
-name = "select-personal-account-catalog-slug"
-reasoning_effort = "high"
-context_window_tokens = 128000
-
-[secrets]
-API_KEY = "replace-locally-with-your-api-key"
-```
-
-仅使用 ChatGPT 时，四个角色均选择已授权的 ChatGPT 连接即可，无需 API key。不同 credential 对应不同账号/Workspace 授权；明确共享同一 credential 的连接共用刷新锁与 Token 轮换。ChatGPT 使用官方 Endpoint，不接受自定义 `base_url` 或 API key 引用。
-
-所选 ChatGPT 模型和账号支持时，Main 可调用原生 **Web search**。Main 沿用默认开启的 `web_search` 设置，辅助 Agent 默认关闭联网。在 **Agent Defaults** 可修改 Main 的默认值。若要调整下一次 Run，可用 Session 模型菜单中的 **Web search** 开关，或在 TUI 和普通终端输入 `/model web on|off`。工具调用的进度和来源链接会显示在会话中。 [OpenAI 预览版限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
-
-## Setup 与 Settings
-
-1. 启动 `investorch web`，在 **Model Connections** 新建并保存连接。此时 Agent Host 可以尚未启动。
-2. 将密钥粘贴到连接卡片的 **API key** 输入框，输入会自动遮盖。如需自定义本地 TOML 中的密钥名称，展开 **Advanced key settings**。ChatGPT 连接点击 **Continue with ChatGPT**，在浏览器里授权使用计划额度。取消会保留原授权。缺少计划额度权限或授权过期、撤销时，可重新授权。
-3. 在 **Agent Defaults** 选择真实模型与窗口。可将 Main 配置复制给辅助角色，再逐一调整 effort。
-4. **Test saved connection** 发送一次短请求，可能消耗 API 或 ChatGPT 计划额度。**Save and open InvestOrch** 在 readiness 通过后启动同一个 Host。
-
-Settings 复用连接与 Agent 编辑器。连接定义、Agent 默认值、API key 的修改需重启；OAuth 登录、注销和按需刷新立即生效。注销清除可续期授权，但保留连接及会话数据；删除连接则另行检查 Agent、Session 持久绑定、Draft、活动 Run 和待处理工作引用。
-
-连接旁显示账号授权状态与 **Manage Usage**。目录读取失败时，应检查授权并重试，不能据此判断账号没有可用模型。额度耗尽或账号不合格不会自动切换账号或转用付费 API。临时刷新故障保留可恢复凭据，撤销授权需重新登录。凭据私有保存在 Local TOML，公开配置、浏览器读取和 Agent 输出均不返回明文。
-
-账号资格及服务端规则参见 OpenAI 的[本地登录说明](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[错误恢复](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)。
-
-## Session 模型控制
-
-Web 输入框右下显示模型与思考强度。点选模型或在 **Thinking** 中选择强度后，立即用于下一次 Run。**Context window** 单独设置窗口；新模型没有已配置窗口时，先填写其支持的上限，再点击 **Use model**。**Manage models** 打开连接设置。TUI/plain 使用：
-
-```text
-/model
-/model openai_api replace-with-provider-model-id high 128000
-/effort
-/effort low
-/model login chatgpt_personal
-/model logout chatgpt_personal
-```
-
-解析优先级为 Draft → 最近持久配置 → 新建或旧版未绑定 Session 的 Main 默认值。Draft 影响下一次 Run，包括 Queue 晋升时；Steer 保持当前 Run 模型。未启动 Run 的 Draft 只在进程内保存，退出会丢失。编辑已归档 Session 的 Draft 不会解除归档。
-
-每个 Run 冻结连接、模型、effort 和正整数窗口。用户输入先记 Journal，然后持久化模型选择，再允许推理；这是不同存储边界，失败时可能留下已记录但未执行的输入。Fork 复制来源的有效模型，未提交设置作为目标 Draft 保留；Spawn 默认继承父 Active Run，显式覆盖只影响新子 Session。
-
-如果目标窗口容纳不下 continuation 与输入，Main 推理前先压缩；失败或仍无法容纳时不执行 Main。回答后的自动压缩仍保留。两种压缩均保留完整 JSONL Journal。
-
-每次新 Run 都会收到历史消息、通过 `call_id` 关联的函数调用和结果，以及兼容的联网调用。Main 也会回放当前连接产出的不透明推理和响应条目 ID。其他连接产出的历史和来源未知的历史会在输入副本中做移植处理。执行契约见 [Runtime](Runtime_Session_Execution_Model.zh-CN.md)。
-
-## 操作者边界
-
-Agent Tools 可读取脱敏配置，并经审批修改普通设置。`models`、`agents`、`secrets`、`auth`、`permission` 和已有 Session 模型由操作者管理。
-
-Doctor/升级预检是离线检查，只证明结构与凭据存在性，不证明 Token 当前有效或模型已经调用成功。内置 Skill 更新仍需显式 `investorch --update` 并重启。
-
-## 工具读取预算
-
-文件/搜索、Session 历史、Portfolio 账本和原生 bundle 检查的读取限制由 AppConfig 管理。
-Settings 从后端 Schema 展示这些设置，Local TOML 只需保存显式覆盖：
-
-```toml
-[session_tools]
-default_page_size = 200
-max_page_size = 500
-max_response_chars = 262144
-max_field_chars = 131072
-
-[portfolio_tools]
-default_ledger_limit = 200
-max_ledger_limit = 1000
-```
-
-这些设置在下一次工具调用时热生效。`limit` 为 null 或省略时继承有效默认值，显式值按有效上限校验；
-一次读取使用同一个配置快照。默认条数须不超过最大条数，Session 字段预算须不超过总响应预算。
-无效更新保持内存有效配置与 TOML 文件原状。
-
-Session 总预算按包含转义的序列化字符计量，字段预算按原文字符计量。完整记录、显式省略元数据和续读游标
-保留原有语义。文件/搜索设置继续位于 `explore.*`，原生标的检查使用 `backtest.inspect_max_symbols`。
-已有显式覆盖继续生效。
-
-`backtest.max_log_preview_chars` 为正整数，默认 `32768`，限制每次回测工具返回的原生警告/错误摘要字符数，
-下一次调用热生效。`preview_truncated` 表示摘要尚有省略；完整日志保存在 `artifacts.execution_log`，
-同一份诊断信息保存在 `artifacts.diagnostics`。失败运行也保留输入和日志，错误反馈会给出对应工件路径。
+每次运行在 `<artifact_dir>/<run_id>` 下保存 `request.json`、`strategy.py`、`execution.log` 和 `diagnostics.json`。请求记录引擎、数据源、策略相对路径、源码 SHA-256 和生效参数。成功后另存 `summary.json`，以及引擎提供的组合、成交、账户、持仓和基准 CSV。行情版本需另行保留。引擎仍从原路径读取策略，请在运行结束前保持源码与行情不变。日志和策略文件可能含私人内容。

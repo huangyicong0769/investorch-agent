@@ -35,13 +35,6 @@ jobs:
           version: "0.13.5"
           enable-cache: true
 
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: frontend/.node-version
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
       - name: Validate tag and release metadata
         id: release
         env:
@@ -50,6 +43,7 @@ jobs:
 
       - name: Require tagged commit on main
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
             echo "The tagged commit is not contained in origin/main."
@@ -68,35 +62,10 @@ jobs:
       - name: Run end-to-end tests
         run: uv run --locked pytest
 
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Type check frontend
-        working-directory: frontend
-        run: npm run typecheck
-
-      - name: Lint frontend
-        working-directory: frontend
-        run: npm run lint
-
-      - name: Build production WebUI
-        working-directory: frontend
-        run: npm run build
-
-      - name: Verify committed production bundle
-        shell: bash
-        run: |
-          if ! git diff --quiet -- src/investorch/web/static ||
-             [ -n "$(git ls-files --others --exclude-standard -- src/investorch/web/static)" ]; then
-            echo "Bundled WebUI is out of date. Run: cd frontend && npm run build"
-            git status --short -- src/investorch/web/static
-            git diff -- src/investorch/web/static
-            exit 1
-          fi
-
       - name: Build distributions
         run: uv build --no-sources
+      - name: Verify package members, licenses and wheel RECORD
+        run: uv run --no-project python scripts/check_distributions.py
 
       - name: Smoke test wheel and source installations
         shell: bash
@@ -110,7 +79,7 @@ jobs:
           test "${#sdist[@]}" -eq 1
           cd "$smoke_dir"
           for distribution in "${wheel[0]}" "${sdist[0]}"; do
-            uv run --isolated --no-project --with "$distribution" python package_smoke.py
+            uv run --isolated --no-project --with "$distribution" python -I package_smoke.py
           done
 
       - name: Generate SHA-256 checksums
@@ -160,14 +129,14 @@ jobs:
             gh release edit "$RELEASE_TAG" \
               --draft \
               --prerelease \
-              --title "InvestOrch Agent $RELEASE_TAG" \
+              --title "InvestOrch $RELEASE_TAG" \
               --notes-file "$RELEASE_NOTES" \
               --verify-tag
           else
             gh release create "$RELEASE_TAG" \
               --draft \
               --prerelease \
-              --title "InvestOrch Agent $RELEASE_TAG" \
+              --title "InvestOrch $RELEASE_TAG" \
               --notes-file "$RELEASE_NOTES" \
               --verify-tag
           fi

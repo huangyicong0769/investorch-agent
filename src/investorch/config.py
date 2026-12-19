@@ -1,598 +1,249 @@
+"""Load one immutable business snapshot. Only explicit commands write core.toml."""
+
 from __future__ import annotations
 
 import os
-import re
 import tempfile
-import threading
 import tomllib
-from copy import deepcopy
-from dataclasses import dataclass
-from hashlib import sha256
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import tomlkit
 from pydantic import ValidationError
 
-from investorch.config_schema import (
-    AGENT_ROLES,
-    AppConfigSchema,
-    OAuthCredentialSchema,
-    SafetyLevel,
-    config_field_metadata,
-    is_deepseek_connection,
-    resolve_under_root,
-)
-from investorch.config_schema import (
-    FOLLOW_UP_BEHAVIORS as FOLLOW_UP_BEHAVIORS,
-)
-from investorch.config_schema import (
-    PERMISSION_MODES as PERMISSION_MODES,
-)
-from investorch.config_schema import (
-    REASONING_EFFORTS as REASONING_EFFORTS,
-)
-from investorch.config_schema import (
-    REQUIRED_AGENT_ROLES as REQUIRED_AGENT_ROLES,
-)
+from investorch.config_schema import BusinessConfig, resolve_under_root
+from investorch.filesystem import identity, within
 
-REDACTED = "<redacted>"
-LOCAL_CONFIG_TEMPLATE = "# Local InvestOrch configuration: overrides Python Schema defaults.\n\n[secrets]\n"
-
-
-@dataclass(frozen=True, slots=True)
-class ModelConnectionConfig:
-    type: str
-    base_url: str | None = None
-    api_key_secret: str | None = None
-    credentials: str | None = None
-
-    @property
-    def is_deepseek(self) -> bool:
-        return is_deepseek_connection(self.type, self.base_url)
-
-
-@dataclass(frozen=True, slots=True)
-class AgentModelConfig:
-    model: str
-    name: str
-    reasoning_effort: str
-    context_window_tokens: int
-    web_search: bool = True
-    read_url: bool = True
-    auto_title: bool = True
-    safety_check: SafetyLevel | None = None
-
-    def __post_init__(self) -> None:
-        if not self.model or not self.name or self.reasoning_effort not in REASONING_EFFORTS:
-            raise ConfigError("Execution requires a connection, model name and supported reasoning effort")
-        if type(self.context_window_tokens) is not int or self.context_window_tokens <= 0:
-            raise ConfigError("context_window_tokens must be a positive integer")
+FORMAT_VERSION = 1
+FILENAME = "core.toml"
 
 
 class ConfigError(ValueError):
-    def __init__(self, message: str, *, errors: list[dict[str, str]] | None = None) -> None:
+    """A configuration error safe to display without the original TOML."""
+
+    def __init__(self, message: str, *, errors: list[dict[str, str]] | None = None):
         super().__init__(message)
         self.errors = errors or []
 
 
-def _validated(data: dict[str, Any]) -> dict[str, Any]:
+class ConfigChangedError(ConfigError):
+    """A caller tried to overwrite a newer configuration."""
+
+
+class InstanceError(RuntimeError):
+    """An explicit initialization, repair or migration is needed."""
+
+
+def resolve_root(root: str | Path | None) -> Path:
+    directory = Path.home() / ".investorch" if root is None else Path(root).expanduser()
+    if not directory.is_absolute():
+        raise ConfigError("The instance root must be an absolute directory.")
     try:
-        return AppConfigSchema.model_validate(data).model_dump()
+        directory = directory.resolve()
+    except (OSError, RuntimeError) as error:
+        raise ConfigError("Cannot resolve the instance root.") from error
+    if directory.exists() and not directory.is_dir():
+        raise ConfigError("The instance root must be a directory.")
+    return directory
+
+
+def read_bytes(path: Path, *, follow_links: bool = True) -> bytes | None:
+    linked = path.is_symlink()
+    if (linked and not follow_links) or ((linked or path.exists()) and not path.is_file()):
+        raise ConfigError(f"Expected a regular file for {path.name}.")
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def parse_toml(contents: bytes) -> dict[str, Any]:
+    try:
+        return tomllib.loads(contents.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise ConfigError("Invalid TOML. Check syntax and UTF-8 encoding.") from None
+
+
+def _validate(data: dict[str, Any]) -> BusinessConfig:
+    try:
+        return BusinessConfig.model_validate(data)
     except ValidationError as exc:
-        # Pydantic's default exception includes input values, including secrets.
-        errors = exc.errors(include_input=False, include_context=False, include_url=False)
-        fields = []
-        for error in errors:
-            location = list(error["loc"])
-            if len(location) > 2 and location[0] == "secrets" and location[2] in {"str", "OAuthCredentialSchema"}:
-                location.pop(2)
-            fields.append({"path": ".".join(map(str, location)), "message": error["msg"]})
-        raise ConfigError("; ".join(f"{item['path']}: {item['message']}" for item in fields), errors=fields) from None
+        errors = []
+        for error in exc.errors(include_input=False, include_context=False, include_url=False):
+            path = ".".join(map(str, error["loc"]))
+            if error["type"] == "extra_forbidden":
+                # Unknown keys may themselves contain sensitive text.
+                path = "configuration"
+            errors.append({"path": path, "message": error["msg"]})
+        raise ConfigError("; ".join(f"{e['path']}: {e['message']}" for e in errors), errors=errors) from None
 
 
-class AppConfig:
-    def __init__(
-        self, data: dict[str, Any], *, local_overrides: dict[str, Any] | None = None, source_bytes: bytes | None = None
-    ) -> None:
-        self._data = _validated(data)
-        self.root = Path(self._data["paths"]["root"])
-        self._saved_data = deepcopy(self._data)
-        self._overrides = deepcopy(local_overrides or {})
-        self._source_bytes = source_bytes
-        self._lock = threading.RLock()
+def write_private(path: Path, data: bytes, *, replace: bool = False) -> None:
+    """Publish a flushed, owner-only file. New instances never overwrite a racing creator."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if replace:
+            os.replace(name, path)
+        else:
+            os.link(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@dataclass(frozen=True, slots=True)
+class CoreConfig:
+    """Business paths and defaults resolved against one explicit root."""
+
+    root: Path
+    _values: BusinessConfig
+    _source: bytes | None = field(repr=False)
+    archive_exclusions: tuple[str, ...] = ()
+
+    @classmethod
+    def load(cls, root: str | Path | None = None) -> CoreConfig:
+        root = resolve_root(root)
+        return cls.from_bytes(root, read_bytes(root / FILENAME))
+
+    @classmethod
+    def from_bytes(cls, root: Path, source: bytes | None) -> CoreConfig:
+        raw = parse_toml(source) if source is not None else {}
+        version = raw.pop("format_version", None)
+        if source is not None and (type(version) is not int or version != FORMAT_VERSION):
+            raise ConfigError("Expected format_version = 1 in core.toml.")
+        exclusions = raw.pop("archive_exclusions", [])
+        if not isinstance(exclusions, list) or not all(isinstance(path, str) and path.strip() for path in exclusions):
+            raise ConfigError("Invalid archive exclusions.")
+        return cls(root, _validate(raw), source, tuple(exclusions))
+
+    def __post_init__(self):
+        try:
+            workspace, state = self.workspace_dir, self.state_dir
+            if self.root in (workspace, state) or within(workspace, state) or within(state, workspace):
+                raise ConfigError("Workspace and state must be separate strict subdirectories of the instance root.")
+            for key, resolved in (("paths.workspace", workspace), ("paths.state", state)):
+                if identity(resolved.relative_to(self.root).parts[0]) in (
+                    FILENAME,
+                    "investorch.toml",
+                    "mcp.toml",
+                    "manifest.json",
+                ):
+                    raise ConfigError(f"{key} conflicts with a reserved instance or archive file.")
+                if resolved.exists() and not resolved.is_dir():
+                    raise ConfigError(f"{key} must point to a directory inside the instance.")
+            # Resolve lazily derived directories now so invalid settings cannot be saved.
+            _ = self.cnequity_config_path, self.rqalpha_bundle_dir, self.backtest_artifact_dir
+            for value in self.archive_exclusions:
+                if resolve_under_root(workspace, value, "archive_exclusions") == workspace:
+                    raise ConfigError("An exclusion would hide the entire workspace.")
+        except ConfigError:
+            raise
+        except (ValueError, RuntimeError, OSError):
+            raise ConfigError("A configured path is invalid or escapes its parent directory.") from None
+
+    def __getitem__(self, key: str) -> Any:
+        section, _, leaf = key.partition(".")
+        if section not in BusinessConfig.model_fields:
+            raise ConfigError("Unknown configuration section.")
+        group = getattr(self._values, section)
+        if leaf not in type(group).model_fields:
+            raise ConfigError("Unknown configuration field.")
+        return getattr(group, leaf)
 
     @property
     def root_config_path(self) -> Path:
-        return self.root / "investorch.toml"
-
-    @property
-    def mcp_config_path(self) -> Path:
-        return self.root / "mcp.toml"
+        return self.root / FILENAME
 
     @property
     def workspace_dir(self) -> Path:
-        return self._resolve_root_path("paths.workspace")
+        return resolve_under_root(self.root, self["paths.workspace"], "paths.workspace")
 
     @property
     def state_dir(self) -> Path:
-        return self._resolve_root_path("paths.state")
-
-    @property
-    def background_job_dir(self) -> Path:
-        return resolve_under_root(
-            self.workspace_dir, self["execution.background_job_dir"], "execution.background_job_dir"
-        )
-
-    @property
-    def cnequity_config_path(self) -> Path:
-        return self._resolve_root_path("cnequity.config_path")
-
-    @property
-    def rqalpha_bundle_dir(self) -> Path:
-        return self._resolve_root_path("backtest.rqalpha_bundle_dir")
-
-    @property
-    def backtest_artifact_dir(self) -> Path:
-        return resolve_under_root(self.workspace_dir, self["backtest.artifact_dir"], "backtest.artifact_dir")
-
-    @property
-    def sessions_db(self) -> Path:
-        return self.state_dir / "sessions.db"
+        return resolve_under_root(self.root, self["paths.state"], "paths.state")
 
     @property
     def portfolio_db(self) -> Path:
         return self.state_dir / "portfolio.db"
 
     @property
-    def log_dir(self) -> Path:
-        return self.state_dir / "logs"
+    def cnequity_config_path(self) -> Path:
+        return resolve_under_root(self.root, self["cnequity.config_path"], "cnequity.config_path")
 
     @property
-    def log_path(self) -> Path:
-        return self.log_dir / "investorch.log"
+    def rqalpha_bundle_dir(self) -> Path:
+        return resolve_under_root(self.root, self["backtest.rqalpha_bundle_dir"], "backtest.rqalpha_bundle_dir")
 
     @property
-    def session_journal_dir(self) -> Path:
-        return self.state_dir / "sessions"
+    def backtest_artifact_dir(self) -> Path:
+        return resolve_under_root(self.workspace_dir, self["backtest.artifact_dir"], "backtest.artifact_dir")
 
-    @property
-    def secrets(self) -> dict[str, str]:
-        """String secrets available for API keys and MCP environment expansion."""
-        return {key: value for key, value in self._data.get("secrets", {}).items() if isinstance(value, str)}
-
-    def secret_values(self) -> list[str]:
-        """Credential values that must be removed from diagnostics."""
-        values = list(self.secrets.values())
-        for secret in self._data["secrets"].values():
-            if isinstance(secret, dict):
-                for credential in (secret, secret.get("pending_rotation") or {}):
-                    values.extend(
-                        credential[key] for key in ("access_token", "refresh_token", "id_token") if credential.get(key)
-                    )
-        return values
-
-    def __getitem__(self, key: str) -> Any:
-        return self.get(key, redact=False)
-
-    def get(self, key: str, *, redact: bool = True) -> Any:
-        parts = _split_key(key)
-        value = _config_value(self._data, parts, key)
-        return REDACTED if redact and parts[0] == "secrets" else deepcopy(value)
-
-    def model_connection(self, connection_id: str) -> ModelConnectionConfig:
-        raw = self[f"models.{connection_id}"]
-        required = ("credentials",) if raw["type"] == "chatgpt" else ("base_url", "api_key_secret")
-        if any(not raw[field] for field in required):
-            raise ConfigError(f"models.{connection_id} is incomplete; run investorch web to complete Setup")
-        return ModelConnectionConfig(**raw)
-
-    def model_connection_identity(self, connection_id: str) -> str:
-        """Identify the configured endpoint and credential reference for replay."""
-        connection = self.model_connection(connection_id)
-        source = (
-            connection_id,
-            connection.type,
-            connection.base_url,
-            connection.api_key_secret,
-            connection.credentials,
-        )
-        return sha256(repr(source).encode()).hexdigest()
-
-    def agent_model(self, role: str, *, fallback: AgentModelConfig | None = None) -> AgentModelConfig:
-        if role == "title":
-            title = self._data["agents"].get("title", {})
-            if not (title.get("model") or title.get("name")):
-                return fallback if fallback is not None else self._agent_model(self._data, "main")
-        return self._agent_model(self._data, role)
-
-    @staticmethod
-    def _agent_model(data: dict[str, Any], role: str) -> AgentModelConfig:
-        if role not in AGENT_ROLES:
-            raise ConfigError(f"Unknown Agent role: {role}")
-        raw = dict(data["agents"][role])
-        if not raw["model"] or not raw["name"]:
-            raise ConfigError(f"agents.{role} requires model and name; complete Setup")
-        if raw["context_window_tokens"] is None and role != "main":
-            main = data["agents"]["main"]
-            if (raw["model"], raw["name"]) == (main["model"], main["name"]):
-                raw["context_window_tokens"] = main["context_window_tokens"]
-        if raw["context_window_tokens"] is None:
-            raise ConfigError(f"agents.{role}.context_window_tokens requires a positive integer")
-        return AgentModelConfig(**raw)
-
-    def resolve_model(
-        self,
-        base: AgentModelConfig,
-        *,
-        model: str | None = None,
-        name: str | None = None,
-        reasoning_effort: str | None = None,
-        context_window_tokens: int | None = None,
-        web_search: bool | None = None,
-        read_url: bool | None = None,
-        auto_title: bool | None = None,
-    ) -> AgentModelConfig:
-        connection_id = base.model if model is None else model
-        self.model_connection(connection_id)
-        if connection_id not in self._saved_data["models"]:
-            raise ConfigError(
-                f"Connection {connection_id} was deleted from saved configuration; select another connection"
-            )
-        if connection_id != base.model and any(
-            value is None for value in (name, reasoning_effort, context_window_tokens)
-        ):
-            raise ConfigError("Changing model connection requires name, reasoning_effort and context_window_tokens")
-        if name is not None and name != base.name and context_window_tokens is None:
-            raise ConfigError("Changing model name requires context_window_tokens")
-        return AgentModelConfig(
-            model=connection_id,
-            name=base.name if name is None else name,
-            reasoning_effort=base.reasoning_effort if reasoning_effort is None else reasoning_effort,
-            context_window_tokens=base.context_window_tokens
-            if context_window_tokens is None
-            else context_window_tokens,
-            web_search=base.web_search if web_search is None else web_search,
-            read_url=base.read_url if read_url is None else read_url,
-            auto_title=base.auto_title if auto_title is None else auto_title,
-            safety_check=base.safety_check,
-        )
-
-    def secret(self, name: str) -> str:
-        value = self[f"secrets.{name}"]
-        if not isinstance(value, str):
-            raise ConfigError("OAuth credentials cannot be used as an API key or MCP secret")
-        return value
-
-    def readiness(self, *, saved: bool = False) -> list[str]:
-        data = self._saved_data if saved else self._data
-        missing = []
-        for role, agent in data["agents"].items():
-            if role not in REQUIRED_AGENT_ROLES and not (agent["model"] or agent["name"]):
-                continue
-            for field in ("model", "name"):
-                if not agent[field]:
-                    missing.append(f"agents.{role}.{field}")
-            try:
-                self._agent_model(data, role)
-            except ConfigError:
-                if agent["model"] and agent["name"]:
-                    missing.append(f"agents.{role}.context_window_tokens")
-            connection = data["models"].get(agent["model"])
-            if connection is None:
-                continue
-            fields = ("credentials",) if connection["type"] == "chatgpt" else ("base_url", "api_key_secret")
-            missing.extend(f"models.{agent['model']}.{field}" for field in fields if not connection[field])
-            if connection["type"] != "chatgpt":
-                name = connection["api_key_secret"]
-                if name and not data["secrets"].get(name, "").strip():
-                    missing.append(f"secrets.{name}")
-            else:
-                name = connection["credentials"]
-                credential = data["secrets"].get(name)
-                if name and (
-                    not isinstance(credential, dict)
-                    or not credential.get("access_token")
-                    or "chatgpt.tokens.use.direct" not in credential.get("scopes", [])
-                ):
-                    missing.append(f"secrets.{name}.chatgpt_plan_use")
-        return list(dict.fromkeys(missing))
-
-    def public(self, *, saved: bool = False) -> dict[str, Any]:
-        data = deepcopy(self._saved_data if saved else self._data)
-        data["secrets"] = {key: REDACTED for key in data["secrets"]}
-        return data
-
-    def secret_status(self) -> dict[str, bool]:
-        return {
-            key: bool(value.strip()) if isinstance(value, str) else bool(value.get("access_token"))
-            for key, value in self._saved_data["secrets"].items()
-        }
-
-    def oauth_credential(self, name: str, *, saved: bool = False) -> dict[str, Any] | None:
-        with self._lock:
-            data = self._saved_data if saved else self._data
-            value = data["secrets"].get(name)
-            if value is not None and not isinstance(value, dict):
-                raise ConfigError("Credential name is already used by an API key")
-            return deepcopy(value)
-
-    def save_oauth_credential(self, name: str, value: dict[str, Any]) -> None:
-        with self._lock:
-            if not name or "." in name:
-                raise ConfigError("Invalid credential name")
-            self.oauth_credential(name)
-            try:
-                credential = OAuthCredentialSchema.model_validate(value).model_dump(exclude_none=True)
-            except ValidationError:
-                raise ConfigError("Invalid OAuth credential fields") from None
-            self._save_auth_value(f"secrets.{name}", credential)
-
-    def ensure_chatgpt_host_id(self) -> str:
-        with self._lock:
-            host_id = self._data["auth"]["chatgpt_host_id"]
-            if host_id is None:
-                host_id = f"urn:uuid:{uuid4()}"
-                self._save_auth_value("auth.chatgpt_host_id", host_id)
-            return host_id
-
-    def _save_auth_value(self, key: str, value: Any) -> None:
-        """Share Settings' lock and disk compare-and-swap, but apply authorization live."""
-        current = self.root_config_path.read_bytes() if self.root_config_path.exists() else None
-        if current != self._source_bytes:
-            raise ConfigError("Configuration changed outside this instance; restart before saving authorization")
-        document = tomlkit.parse(current.decode()) if current is not None else tomlkit.document()
-        _set_config_value(document, _split_key(key), value)
-        encoded = tomlkit.dumps(document).encode()
-        overrides = _local_data(encoded, self.root_config_path)
-        saved = _effective(self.root, overrides)
-        active = deepcopy(self._data)
-        _set_config_value(active, _split_key(key), value)
-        active = _validated(active)
-        _atomic_write(self.root_config_path, encoded)
-        self._source_bytes, self._overrides, self._saved_data, self._data = encoded, overrides, saved, active
-
-    def describe(self) -> dict[str, Any]:
-        return AppConfigSchema.model_json_schema()
+    def public(self) -> dict[str, Any]:
+        return self._values.model_dump()
 
     def override_keys(self) -> list[str]:
-        def leaves(table: dict, prefix: str = "") -> list[str]:
-            keys = []
-            for name, value in table.items():
-                key = f"{prefix}.{name}" if prefix else name
-                keys.extend(leaves(value, key) if isinstance(value, dict) else [key])
-            return keys
+        data = parse_toml(self._source) if self._source is not None else {}
+        return [f"{k}.{name}" for k in BusinessConfig.model_fields for name in data.get(k, {})]
 
-        return leaves(self._overrides)
+    def snapshot(self) -> CoreConfig:
+        return self
 
-    def snapshot(self) -> AppConfig:
-        with self._lock:
-            result = AppConfig(self._data, local_overrides=self._overrides, source_bytes=self._source_bytes)
-            result._saved_data = deepcopy(self._saved_data)
-            return result
+    def secret_values(self) -> list[str]:
+        return []
 
-    def activate_saved_for_startup(self) -> None:
-        """Complete Setup without replacing the instance used by OAuth writers."""
-        with self._lock:
-            current = self.root_config_path.read_bytes() if self.root_config_path.exists() else None
-            if current != self._source_bytes:
-                raise ConfigError("Configuration changed outside this instance; restart before starting the Host")
-            self._data = deepcopy(self._saved_data)
+    def check_current(self):
+        if read_bytes(self.root_config_path) != self._source:
+            raise ConfigChangedError("core.toml changed outside this instance. Reopen the instance before saving.")
 
-    def ensure_local_file(self) -> bool:
-        with self._lock:
-            if self.root_config_path.exists():
-                return False
-            document = tomlkit.parse(LOCAL_CONFIG_TEMPLATE)
-            for key, value in self._overrides.items():
-                document[key] = value
-            _atomic_write(self.root_config_path, tomlkit.dumps(document).encode())
-            self._source_bytes = self.root_config_path.read_bytes()
-            return True
 
-    def update(self, key: str, value: Any, *, persist: bool = True) -> dict[str, Any]:
-        result = self.update_many({key: value}, persist=persist)
-        field = result["fields"][key]
-        return {"key": key, "value": REDACTED if key.startswith("secrets.") else value, "persisted": persist, **field}
+class CoreSettings:
+    """Validate the entire change before atomically publishing it."""
 
-    def update_many(self, changes: dict[str, Any], *, persist: bool = True) -> dict[str, Any]:
-        with self._lock:
-            return self._update(changes, persist=persist)
+    def __init__(self, config: CoreConfig):
+        self.config = config
 
-    def reset(self, keys: list[str]) -> dict[str, Any]:
-        with self._lock:
-            return self._update({}, persist=True, reset_keys=keys)
+    @staticmethod
+    def schema() -> dict:
+        return BusinessConfig.model_json_schema()
 
-    def _update(self, changes: dict[str, Any], *, persist: bool, reset_keys: list[str] | None = None) -> dict[str, Any]:
-        keys = list(changes) + list(reset_keys or [])
-        if not keys:
-            raise ConfigError("Provide at least one configuration field")
-        modes = {}
+    def update_many(self, changes: dict[str, Any], *, reset_keys: list[str] | None = None) -> CoreConfig:
+        from investorch.maintenance.lock import maintenance_lock
+
+        config = self.config
+        if config._source is None:
+            raise InstanceError("Initialize or adopt the instance before saving settings.")
+        keys = [*changes, *(reset_keys or [])]
+        if not keys or len(keys) != len(set(keys)):
+            raise ConfigError("Provide distinct fields to set or reset.")
+        updated = config.public()
+        defaults = BusinessConfig().model_dump()
         for key in keys:
-            _split_key(key)
-            try:
-                modes[key] = config_field_metadata(key).get("apply_mode", "hot")
-            except (KeyError, ValueError) as exc:
-                raise ConfigError(f"Unknown config key: {key}") from exc
-            if modes[key] == "immutable":
-                raise ConfigError(f"{key} cannot be changed at runtime")
-            if modes[key] == "restart_required" and not persist:
-                raise ConfigError(f"{key} requires persist=true and an application restart")
-        if any(a != b and b.startswith(a + ".") for a in keys for b in keys):
-            raise ConfigError("Configuration changes must not contain overlapping keys")
-
-        overrides = deepcopy(self._overrides)
-        for key, value in changes.items():
-            _set_config_value(overrides, _split_key(key), value)
-        for key in reset_keys or []:
-            _delete_config_value(overrides, _split_key(key))
-        saved = _effective(self.root, overrides) if persist else deepcopy(self._saved_data)
-        for connection, model in saved["models"].items():
-            name = model["api_key_secret"]
-            previous = self._saved_data["models"].get(connection, {}).get("api_key_secret")
-            if name and name != previous and re.fullmatch(r"sk-[A-Za-z0-9_-]{24,}", name.strip()):
-                path = f"models.{connection}.api_key_secret"
-                message = "Enter a secret name here. Paste the API key in the connection's API key field."
-                raise ConfigError(f"{path}: {message}", errors=[{"path": path, "message": message}])
-        active = deepcopy(self._data)
+            section, _, leaf = key.partition(".")
+            if section not in updated or leaf not in updated[section]:
+                raise ConfigError("Unknown configuration field.")
+            if section == "paths":
+                raise ConfigError("Workspace and state changes require an offline data move.")
+            updated[section][leaf] = changes[key] if key in changes else defaults[section][leaf]
+        validated = _validate(updated)
+        document = tomlkit.parse(config._source.decode("utf-8"))
         for key in keys:
-            if modes[key] == "hot":
-                if key in changes:
-                    value = changes[key]
-                else:
-                    try:
-                        value = _config_value(saved, _split_key(key), key)
-                    except ConfigError:
-                        _delete_config_value(active, _split_key(key))
-                        continue
-                _set_config_value(active, _split_key(key), value)
-        active = _validated(active)
-        if persist:
-            current_bytes = self.root_config_path.read_bytes() if self.root_config_path.exists() else None
-            if current_bytes != self._source_bytes:
-                raise ConfigError(
-                    f"{self.root_config_path} changed outside this configuration instance; restart before saving"
-                )
-            document = tomlkit.parse(current_bytes.decode()) if current_bytes is not None else tomlkit.document()
-            for key, value in changes.items():
-                if value is None:
-                    _delete_config_value(document, _split_key(key))
-                else:
-                    _set_config_value(document, _split_key(key), _toml_value(value))
-            for key in reset_keys or []:
-                _delete_config_value(document, _split_key(key))
-            # TOML has no null: null clears a nullable override to its Schema default.
-            encoded = tomlkit.dumps(document).encode()
-            roundtrip = _effective(self.root, _local_data(encoded, self.root_config_path))
-            if roundtrip != saved:
-                raise ConfigError("Use reset to remove an override; null must resolve to the Schema default")
-            _atomic_write(self.root_config_path, encoded)
-            self._source_bytes = encoded
-            self._saved_data = saved
-            self._overrides = _local_data(encoded, self.root_config_path)
-        self._data = active
-        fields = {
-            key: {"applied": mode == "hot", "requires_restart": mode == "restart_required"}
-            for key, mode in modes.items()
-        }
-        return {
-            "updated": keys,
-            "persisted": persist,
-            "applied": all(v["applied"] for v in fields.values()),
-            "requires_restart": any(v["requires_restart"] for v in fields.values()),
-            "fields": fields,
-        }
-
-    def _resolve_root_path(self, key: str) -> Path:
-        return resolve_under_root(self.root, self[key], key)
-
-
-def load_config(root: Path | None = None) -> AppConfig:
-    root = Path(root).expanduser() if root is not None else Path.home() / ".investorch"
-    if not root.is_absolute():
-        raise ConfigError("paths.root must be absolute")
-    root = root.resolve()
-    if root.exists() and not root.is_dir():
-        raise ConfigError(f"paths.root is not a directory: {root}")
-    path = root / "investorch.toml"
-    source = path.read_bytes() if path.exists() else None
-    overrides = _local_data(source, path) if source is not None else {}
-    data = _effective(root, overrides)
-    return AppConfig(data, local_overrides=overrides, source_bytes=source)
-
-
-def _read_toml_bytes(source: bytes, path: Path) -> dict[str, Any]:
-    try:
-        return tomllib.loads(source.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-        raise ConfigError(f"Invalid TOML in {path}; correct the file before starting InvestOrch") from None
-
-
-def _local_data(source: bytes, path: Path) -> dict[str, Any]:
-    data = _read_toml_bytes(source, path)
-    if isinstance(data.get("models"), dict) and any(
-        isinstance(value, dict) and set(value) & {"name", "reasoning_effort", "context_window_tokens"}
-        for value in data["models"].values()
-    ):
-        raise ConfigError(
-            "Breaking change: models now define connections; move role model names and parameters to agents. "
-            "Back up the instance and follow the configuration upgrade guide. TOML is not migrated automatically."
-        )
-    if isinstance(data.get("paths"), dict) and "root" in data["paths"]:
-        raise ConfigError("paths.root cannot be redirected by Local TOML")
-    return data
-
-
-def _effective(root: Path, overrides: dict[str, Any]) -> dict[str, Any]:
-    defaults = AppConfigSchema(paths={"root": str(root)}).model_dump()
-    return _validated(_merge(defaults, overrides))
-
-
-def _merge(*configs: dict[str, Any]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for config in configs:
-        for key, value in config.items():
-            if isinstance(value, dict) and isinstance(result.get(key), dict):
-                result[key] = _merge(result[key], value)
-            else:
-                result[key] = deepcopy(value)
-    return result
-
-
-def _split_key(key: str) -> tuple[str, ...]:
-    parts = tuple(key.split("."))
-    if len(parts) < 2 or any(not part for part in parts):
-        raise ConfigError(f"Invalid config key: {key}")
-    return parts
-
-
-def _config_value(data: dict[str, Any], parts: tuple[str, ...], key: str) -> Any:
-    value: Any = data
-    for part in parts:
-        if not isinstance(value, dict) or part not in value:
-            raise ConfigError(f"Unknown config key: {key}")
-        value = value[part]
-    return value
-
-
-def _set_config_value(data: dict[str, Any], parts: tuple[str, ...], value: Any) -> None:
-    table = data
-    for part in parts[:-1]:
-        if part not in table:
-            table[part] = {}
-        child = table[part]
-        if not isinstance(child, dict):
-            raise ConfigError(f"Config key is not a table: {part}")
-        table = child
-    table[parts[-1]] = deepcopy(value)
-
-
-def _toml_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {key: _toml_value(item) for key, item in value.items() if item is not None}
-    return value
-
-
-def _delete_config_value(data: dict[str, Any], parts: tuple[str, ...]) -> None:
-    table = data
-    for part in parts[:-1]:
-        if part not in table:
-            return
-        table = table[part]
-        if not isinstance(table, dict):
-            return
-    table.pop(parts[-1], None)
-
-
-def _atomic_write(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
+            section, leaf = key.split(".")
+            if key in changes:
+                if section not in document:
+                    document[section] = tomlkit.table()
+                document[section][leaf] = changes[key]
+            elif section in document and leaf in document[section]:
+                del document[section][leaf]
+        encoded = tomlkit.dumps(document).encode("utf-8")
+        result = CoreConfig.from_bytes(config.root, encoded)
+        if result._values != validated:
+            raise ConfigError("Settings failed the TOML round-trip check.")
+        with maintenance_lock(config.root):
+            config.check_current()
+            write_private(config.root_config_path, encoded, replace=True)
+        self.config = result
+        return result

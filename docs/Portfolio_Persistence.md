@@ -40,9 +40,10 @@ investorch migrate portfolio
 investorch migrate portfolio --database /absolute/path/portfolio.db --dry-run
 ```
 
-The default path comes from AppConfig. This command does not initialize Agent, Web, Skill or QMT runtimes.
-Fresh databases create v6 directly. Startup validates v6, automatically backs up/upgrades v1/v2, and rejects v3-v5
-with an actionable explicit-migration error. Unknown versions, unknown shapes and inconsistent projections fail closed.
+The default path comes from `core.toml`. [Adopt](Upgrade.md) a legacy instance before using its default path.
+An explicit database path works independently. New instances use v6. Opening existing storage validates
+v6 and leaves older versions untouched. Explicit `init` retains the v1/v2 backup and upgrade path.
+Use a separate migration for v3-v5. Unknown versions, unknown shapes and inconsistent projections fail closed.
 
 Before migrating a real database, stop InvestOrch and the legacy execution node/companion and independently verify
 that no old strategy is running. Keep a separate copy of the whole state directory. PREPARED or ACTIVE deployments
@@ -64,11 +65,6 @@ foreign-key/quick checks, projection validation and version advancement. Failure
 v3-v5 retirement removes only the live table and live-only indexes; Portfolio, BrokerAccount, Ledger and projection
 rows are retained. Repeating migration on v6 validates it without producing another backup.
 
-To inspect a backup, open it read-only. Recovery to the old application requires stopping all writers and restoring
-the complete backup to a separate target or deliberately replacing the database together with its journal state;
-never lower user_version or copy only the main file of a running WAL database.
-
-## Scope
-
-This transition adds metadata, account attribution and migration support. It does not add allocation workflows,
-account-aware Agent tools, QMT connectivity, trading, live deployment ownership, reconciliation or Skill System.
+For recovery, stop all writers and use the complete verified copy in a separate directory
+with the matching application version. Keep the failed root. Never lower `user_version` or
+copy a running WAL database without its committed frames. See [offline recovery](Backup_and_Recovery.md).

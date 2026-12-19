@@ -1,229 +1,163 @@
+"""Check one installed distribution from an empty directory, with no provider or host."""
+
 from __future__ import annotations
 
-import argparse
+import importlib.util
 import json
 import os
+import re
 import shutil
-import socket
 import subprocess
+import sys
 import tempfile
-import time
-from contextlib import contextmanager
-from importlib.metadata import PackageNotFoundError, distribution
+from decimal import Decimal
+from importlib.metadata import distribution
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import ProxyHandler, Request, build_opener
-
-import investorch
-from investorch.config import load_config
-from investorch.skills.validation import validate_skill
-from investorch.web.assets import STATIC_DIR
-
-BUILTIN_SKILLS = (
-    "investorch-configuration",
-    "investorch-portfolio",
-    "qmt-strategy",
-    "rqalpha-strategy",
-    "skill-creator",
-    "skill-installer",
-)
 
 
-def _run(command: list[str], *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, check=True, env=env, text=True, capture_output=True, timeout=60)
+def check_package() -> str:
+    import investorch
+    from investorch import api, cli
 
-
-def request(origin: str, path: str, *, method: str = "GET", body: dict | None = None):
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {"Origin": origin, **({"Content-Type": "application/json"} if data is not None else {})}
-    message = Request(origin + path, data=data, headers=headers, method=method)
-    with build_opener(ProxyHandler({})).open(message, timeout=30) as response:
-        payload = response.read()
-        return json.loads(payload) if "application/json" in response.headers.get("Content-Type", "") else payload
-
-
-@contextmanager
-def running_web(executable: str, home: Path):
-    """Run the installed production entrypoint under a disposable HOME."""
-    with socket.socket() as socket_:
-        socket_.bind(("127.0.0.1", 0))
-        port = socket_.getsockname()[1]
-    origin = f"http://127.0.0.1:{port}"
-    with tempfile.TemporaryFile(mode="w+b") as log:
-        process = subprocess.Popen(
-            [executable, "web", "--port", str(port)],
-            env={**os.environ, "HOME": str(home)},
-            stdout=log,
-            stderr=log,
-        )
-        try:
-            deadline = time.monotonic() + 45
-            while True:
-                if process.poll() is not None:
-                    log.seek(0)
-                    raise AssertionError(f"Web exited before readiness: {log.read().decode(errors='replace')}")
-                try:
-                    request(origin, "/api/setup/state")
-                    break
-                except URLError:
-                    if time.monotonic() >= deadline:
-                        raise AssertionError("Web did not start within 45 seconds") from None
-                    time.sleep(0.1)
-            yield process, origin
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-                raise AssertionError("Web failed to shut down gracefully") from None
-
-
-def complete_neutral_setup(origin: str) -> None:
-    changes = {
-        "secrets.PACKAGE_SMOKE_KEY": "not-a-real-provider-key",
-        "models.primary": {
-            "type": "openai_compatible",
-            "base_url": "http://127.0.0.1:9/v1",
-            "api_key_secret": "PACKAGE_SMOKE_KEY",
-        },
-    }
-    for role in ("main", "activity", "permission", "compact"):
-        changes.update(
-            {
-                f"agents.{role}.model": "primary",
-                f"agents.{role}.name": "package-smoke-model",
-                f"agents.{role}.context_window_tokens": 131072,
-            }
-        )
-    request(origin, "/api/setup/config", method="PATCH", body={"changes": changes})
-    assert request(origin, "/api/setup/complete", method="POST")["status"] == "ready"
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Smoke-test an installed InvestOrch distribution in disposable state.")
-    parser.add_argument(
-        "--expect-cnequity",
-        action="store_true",
-        help="Validate an explicit CNEquity extra installation; core installs must omit CNEquity by default.",
+    package = distribution("investorch")
+    metadata = package.metadata
+    location = Path(package.locate_file("investorch")).resolve()
+    assert Path(investorch.__file__).resolve().parent == location
+    assert location.parent.name == "site-packages" and not (location / "pyproject.toml").is_file()
+    assert metadata["Name"] == "investorch" and metadata["Author"] == "InvestOrch contributors"
+    assert metadata["License-Expression"] == "Apache-2.0"
+    assert set(metadata.get_all("License-File") or []) == {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"}
+    urls = dict(value.split(", ", 1) for value in metadata.get_all("Project-URL") or [])
+    homepage = "https://github.com/huangyicong0769/investorch"
+    assert urls == dict(
+        Homepage=homepage, Documentation=homepage + "#readme", Issues=homepage + "/issues", Repository=homepage + ".git"
     )
-    options = parser.parse_args()
-    package_file = Path(investorch.__file__ or "").resolve()
-    package_distribution = distribution("investorch")
-    installed_package = Path(package_distribution.locate_file("investorch")).resolve()
-    assert package_file.parent == installed_package
-    assert package_distribution.metadata["Name"] == "investorch"
-    assert package_distribution.metadata["Author"] == "InvestOrch contributors"
-    assert package_distribution.metadata["License-Expression"] == "Apache-2.0"
-    assert set(package_distribution.metadata.get_all("License-File") or []) == {
-        "LICENSE",
-        "NOTICE",
-        "THIRD_PARTY_NOTICES.md",
+    assert {e.name: e.value for e in package.entry_points if e.group == "console_scripts"} == {
+        "investorch": "investorch.cli:entrypoint"
     }
-    project_urls = dict(value.split(", ", 1) for value in package_distribution.metadata.get_all("Project-URL") or [])
-    assert project_urls == {
-        "Documentation": "https://github.com/huangyicong0769/investorch-agent#readme",
-        "Homepage": "https://github.com/huangyicong0769/investorch-agent",
-        "Issues": "https://github.com/huangyicong0769/investorch-agent/issues",
-        "Repository": "https://github.com/huangyicong0769/investorch-agent.git",
+    assert {re.split(r"[<=>!~; ]", item, maxsplit=1)[0].lower() for item in package.requires or []} == {
+        "logbook",
+        "numpy",
+        "pydantic",
+        "rqalpha",
+        "tomlkit",
     }
-    assert {entry.name for entry in package_distribution.entry_points if entry.group == "console_scripts"} == {
-        "investorch"
+    assert not any(
+        importlib.util.find_spec(name)
+        for name in ("agents", "openai", "fastapi", "textual", "investorch_harness", "cnequity")
+    )
+    assert {"rqalpha", "pandas", "numpy"}.isdisjoint(sys.modules)
+    assert all(hasattr(api, key) for key in api.__all__)
+    assert callable(cli.entrypoint) and api.LATEST_SCHEMA_VERSION == 6
+    assert importlib.util.find_spec("investorch.backtest.rqalpha_mod")
+    members = {str(entry) for entry in package.files or []}
+    assert "investorch/__main__.py" in members
+    assert all(name.endswith((".py", ".pyc")) for name in members if name.startswith("investorch/"))
+    assert not {p.name for p in location.iterdir()} & {
+        "agents",
+        "llm",
+        "runtime",
+        "journal",
+        "storage",
+        "ui",
+        "web",
+        "commands",
+        "output",
+        "skills",
+        "resources",
     }
-    cnequity_requirements = [
-        requirement for requirement in package_distribution.requires or [] if requirement.lower().startswith("cnequity")
-    ]
-    assert not cnequity_requirements, "The release must not install CNEquity as a dependency"
-    cnequity_version = None
-    try:
-        cnequity_distribution = distribution("cnequity")
-    except PackageNotFoundError:
-        assert not options.expect_cnequity, "Explicit CNEquity extra installation is missing"
-    else:
-        assert options.expect_cnequity, "CNEquity must not be installed by default"
-        cnequity_version = cnequity_distribution.version
-        assert cnequity_version == "0.7.3", "Explicit CNEquity extra must remain at version 0.7.3"
-    assert not (Path.cwd() / "pyproject.toml").exists()
-    assert not (Path.cwd() / "src").exists()
+    return package.version
 
-    resources = package_file.parent / "resources"
-    assert not (resources / "investorch.toml").exists()
-    assert (resources / "MEMORY.md.template").is_file()
-    bundled_skills = resources / "skills"
-    assert sorted(path.name for path in bundled_skills.iterdir() if path.is_dir()) == list(BUILTIN_SKILLS)
-    for name in BUILTIN_SKILLS:
-        skill = validate_skill(bundled_skills / name, source_type="builtin")
-        assert skill.metadata.name == name
 
-    assert (STATIC_DIR / "index.html").is_file()
-    assert any(path.is_file() for path in (STATIC_DIR / "assets").iterdir())
-    assert (STATIC_DIR / "THIRD_PARTY_LICENSES.txt").is_file()
-
+def qualify(directory: Path) -> dict:
+    home = directory / "home"
+    home.mkdir()
+    root = home / ".investorch"
     executable = shutil.which("investorch")
-    assert executable is not None
-    _run([executable, "--help"])
-    _run([executable, "web", "--help"])
+    assert executable and Path(executable).name == "investorch"
+    env = {"HOME": str(home), "PATH": str(Path(executable).parent) + os.pathsep + os.defpath, "PYTHONUTF8": "1"}
+    assert shutil.which("investorch-agent", path=env["PATH"]) is None
 
-    with tempfile.TemporaryDirectory(prefix="investorch-package-smoke-") as temp_dir:
-        temp = Path(temp_dir)
-        home = temp / "home"
-        home.mkdir()
-        root = home / ".investorch"
-        with running_web(executable, home) as (process, origin):
-            pid = process.pid
-            assert request(origin, "/api/setup/state")["status"] == "setup_required"
-            assert b"<html" in request(origin, "/setup")
-            schema = request(origin, "/api/config/schema")
-            assert "properties" in schema
-            config = load_config(root=root)
-            assert config["runtime.max_turns"] == 100
-            assert config["agents.main.name"] is None
-            assert config.readiness()
-            complete_neutral_setup(origin)
-            assert request(origin, "/api/setup/state")["status"] == "ready"
-            assert process.pid == pid and process.poll() is None
-            created = request(origin, "/api/sessions", method="POST")
-            assert created["session"]["session_id"]
-            assert request(origin, "/api/setup/complete", method="POST")["status"] == "ready"
-        assert (root / "investorch.toml").is_file()
-        assert (root / "mcp.toml").is_file()
-        assert (root / "state").is_dir()
-
-        workspace = root / "workspace"
-        assert (workspace / "MEMORY.md").read_bytes() == (resources / "MEMORY.md.template").read_bytes()
-        assert not (workspace / "memory" / "configuration.md").exists()
-        assert not (workspace / "memory" / "rqalpha.md").exists()
-        registry_path = root / "state" / "skills.json"
-        registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        assert registry == {
-            "schema_version": 1,
-            "skills": {name: {"enabled": True, "source": {"type": "builtin"}} for name in BUILTIN_SKILLS},
-        }
-        for name in BUILTIN_SKILLS:
-            installed = validate_skill(workspace / "skills" / name, source_type="builtin")
-            bundled = validate_skill(bundled_skills / name, source_type="builtin")
-            assert installed.metadata == bundled.metadata
-            assert installed.files == bundled.files
-            for relative_path in bundled.files:
-                assert (workspace / "skills" / name / relative_path).read_bytes() == (
-                    bundled_skills / name / relative_path
-                ).read_bytes()
-    print(
-        json.dumps(
-            {
-                "package": "passed",
-                "production_setup": "passed",
-                "same_process_host": "passed",
-                "provider_requests": 0,
-                "cnequity": {
-                    "expected": options.expect_cnequity,
-                    "installed": cnequity_version is not None,
-                    "version": cnequity_version,
-                },
-            }
+    def run(*args: str, data=None, module=False):
+        command = [sys.executable, "-I", "-m", "investorch"] if module else [executable]
+        result = subprocess.run(
+            [*command, *args],
+            input=json.dumps(data) if data is not None else "",
+            text=True,
+            capture_output=True,
+            env=env,
+            cwd=directory,
+            timeout=45,
         )
+        assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
+        return result.stdout
+
+    def business(*args, data=None):
+        result = json.loads(run(*args, "--json", data=data))
+        assert result["schema_version"] == 1 and result["ok"]
+        return result["data"]
+
+    def portfolio(command, *args, data=None):
+        return business("portfolio", command, *args, *(["--input", "-"] if data is not None else []), data=data)
+
+    assert "investorch-agent" in run() and "migrate instance" in run(module=True)
+    version = business("version")
+    assert version["version"] == check_package()
+    assert set(version["capabilities"]) >= {"portfolio", "backtest", "config", "migrate", "doctor", "backup"}
+    assert business("config", "schema")["properties"].keys() == {"paths", "backtest", "cnequity", "portfolio_tools"}
+    assert not root.exists()
+    assert business("init")["portfolio_schema_version"] == 6
+    item = portfolio("create", "--name", "Fixture", "--base-currency", "CNY")["portfolio"]
+    pid = item["portfolio_id"]
+    portfolio("initialize", pid, data=dict(cash="10000.00", effective_at="2025-01-03T15:00:00+08:00"))
+    trade = dict(
+        code="600000", market="SH", side="BUY", quantity="100", price="10.20", commission="5.00", tax="0", other_fee="0"
     )
+    posted = portfolio("trade", pid, data={**trade, "effective_at": "2025-01-06T15:00:00+08:00"})
+    state = portfolio("show", pid)["state"]
+    assert state == posted["states"][pid]
+    assert Decimal(state["cash"]["CNY"]) == Decimal("8975.00")
+    assert state["holdings"][0]["quantity"] == "100" and Decimal(state["holdings"][0]["total_cost"]) == Decimal("1025")
+    entry = posted["entries"][0]
+    corrected = portfolio(
+        "correct",
+        pid,
+        data=dict(
+            target_entry_id=entry["entry_id"],
+            reason="fixture fee",
+            replacement={**trade, "type": "trade", "commission": "4.99"},
+        ),
+    )
+    assert [e["entry_type"] for e in corrected["entries"]] == ["VOID", "TRADE"]
+    assert portfolio("archive", pid)["portfolio"]["status"] == "ARCHIVED"
+    assert not portfolio("list")["portfolios"]
+    assert portfolio("restore", pid)["portfolio"]["status"] == "ACTIVE"
+    latest = portfolio("ledger", pid, "--limit", "2")
+    assert latest["total"] == 4 and latest["has_older"] and [e["sequence"] for e in latest["entries"]] == [3, 4]
+    assert all(e["operation_id"] == corrected["operation_id"] and e["source"] == "cli" for e in latest["entries"])
+    cash = portfolio("show", pid)["state"]["cash"]["CNY"]
+    assert Decimal(cash) == Decimal("8975.01")
+    output = directory / "business.zip"
+    assert json.loads(run("backup", "create", "--output", str(output)))["manifest"]["scope"] == "core"
+    assert json.loads(run("backup", "verify", str(output)))["verified"] is True
+    recovered = directory / "restored"
+    assert json.loads(run("backup", "restore", str(output), "--destination", str(recovered)))["restored"]
+    assert portfolio("ledger", pid, "--limit", "2", "--root", str(recovered)) == latest
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*")} == {
+        "state",
+        "workspace",
+        "core.toml",
+        "state/portfolio.db",
+    }
+    return dict(
+        status="passed", version=version["version"], python=sys.version.split()[0], cash=cash, entries=latest["total"]
+    )
+
+
+def main():
+    assert not (Path.cwd() / "pyproject.toml").exists() and not (Path.cwd() / "src").exists()
+    with tempfile.TemporaryDirectory(prefix="investorch-smoke-") as temp:
+        print(json.dumps(qualify(Path(temp).resolve()), sort_keys=True))
 
 
 if __name__ == "__main__":
