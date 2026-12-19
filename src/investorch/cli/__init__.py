@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import json
 import sqlite3
@@ -13,12 +14,12 @@ from importlib.metadata import version
 from pathlib import Path
 
 from investorch import api
-from investorch.cli import backtest
+from investorch.cli import backtest, portfolio
 from investorch.cli.common import CliError, decode_json
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
 
 SCHEMA_VERSION = 1
-CAPABILITIES = ["backtest", "config", "migrate"]
+CAPABILITIES = ["portfolio", "backtest", "config", "migrate"]
 
 
 class Parser(argparse.ArgumentParser):
@@ -55,6 +56,7 @@ def _parser() -> Parser:
         action="store_true",
         help="Start a new ledger when investorch.toml is the only existing file",
     )
+    portfolio.add_commands(commands)
     backtest.add_commands(commands)
     settings = commands.add_parser("config", help="Inspect or change business defaults")
     actions = settings.add_subparsers(dest="action", required=True)
@@ -66,9 +68,9 @@ def _parser() -> Parser:
     actions.add_parser("reset", help="Remove an override and restore the default").add_argument("key")
     migrate = commands.add_parser("migrate", help="Preflight and perform offline migrations")
     targets = migrate.add_subparsers(dest="action", required=True)
-    portfolio = targets.add_parser("portfolio", help="Upgrade an existing portfolio database to v6")
-    portfolio.add_argument("--database", type=Path, help="Explicit database path independent of the instance root")
-    portfolio.add_argument(
+    database = targets.add_parser("portfolio", help="Upgrade an existing portfolio database to v6")
+    database.add_argument("--database", type=Path, help="Explicit database path independent of the instance root")
+    database.add_argument(
         "--dry-run", action="store_true", help="Inspect without creating an archive or writing any files"
     )
     targets.add_parser("sessions", help="Moved to investorch-agent")
@@ -135,6 +137,8 @@ def _commands(args) -> dict:
             "portfolio_db": str(core.config.portfolio_db),
             "portfolio_schema_version": LATEST_SCHEMA_VERSION,
         }
+    if args.command == "portfolio":
+        return asyncio.run(portfolio.execute(args, api.open_core(root=args.root)))
     if args.command == "backtest":
         return backtest.execute(args, api.open_core(root=args.root))
     if args.command == "config":
