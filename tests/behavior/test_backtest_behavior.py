@@ -214,9 +214,12 @@ def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     )
     result = _cli(native, *_RUN)
     diag = result["diagnostics"]
-    assert diag["status"] == "completed" and diag["warning_count"] == 1
+    # Headless Linux installations can also log a font fallback warning.
+    log = (workspace / result["artifacts"]["execution_log"]).read_text(encoding="utf-8")
+    warnings = [line for line in log.splitlines() if "] WARN: " in line]
+    assert diag["status"] == "completed" and diag["warning_count"] == len(warnings)
     assert diag["preview_truncated"] and len(diag["preview"]) == 128
-    assert "test warning " * 16 in (workspace / result["artifacts"]["execution_log"]).read_text(encoding="utf-8")
+    assert sum("test warning " * 16 in line for line in warnings) == 1
     strategy.write_text(
         "def init(context):\n    private='do-not-echo'\n    raise RuntimeError('bad /private/absolute/path')\n",
         encoding="utf-8",
