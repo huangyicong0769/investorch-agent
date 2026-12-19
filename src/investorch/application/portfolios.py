@@ -7,8 +7,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
+from typing import Protocol
 
-from investorch.config import CoreConfig
 from investorch.portfolio import (
     CashAdjustment,
     CashFlow,
@@ -21,6 +22,7 @@ from investorch.portfolio import (
     OpeningPosition,
     Portfolio,
     PortfolioNotFoundError,
+    PortfolioSchemaError,
     PortfolioSequenceConflictError,
     PortfolioState,
     PortfolioStatus,
@@ -109,15 +111,26 @@ class _Unset:
 _UNSET = _Unset()
 
 
-class PortfolioOperations:
-    """Execute Portfolio application use cases through A1 persistence."""
+class PortfolioPaths(Protocol):
+    @property
+    def portfolio_db(self) -> Path: ...
 
-    def __init__(self, *, config: CoreConfig) -> None:
-        self._config = config
+
+class PortfolioOperations:
+    """Manage a ledger through short-lived storage calls on one instance."""
+
+    def __init__(self, *, config: PortfolioPaths) -> None:
+        self._path = config.portfolio_db
         self._mutation_lock = asyncio.Lock()
 
+    @property
+    def _database(self) -> Path:
+        if self._path.is_symlink() or not self._path.is_file():
+            raise PortfolioSchemaError("Portfolio database is missing or unsafe. Restore a verified backup.")
+        return self._path
+
     async def get(self, portfolio_id: str) -> Portfolio:
-        portfolio = await asyncio.to_thread(get_portfolio, self._config.portfolio_db, portfolio_id)
+        portfolio = await asyncio.to_thread(get_portfolio, self._database, portfolio_id)
         if portfolio is None:
             raise PortfolioNotFoundError(f"Portfolio not found: {portfolio_id}")
         return portfolio
@@ -125,16 +138,16 @@ class PortfolioOperations:
     async def list(self, *, include_archived: bool = False) -> list[Portfolio]:
         return await asyncio.to_thread(
             list_portfolios,
-            self._config.portfolio_db,
+            self._database,
             include_archived=include_archived,
         )
 
     async def get_state(self, portfolio_id: str) -> PortfolioState:
-        return await asyncio.to_thread(get_portfolio_state, self._config.portfolio_db, portfolio_id)
+        return await asyncio.to_thread(get_portfolio_state, self._database, portfolio_id)
 
     async def list_ledger(self, portfolio_id: str) -> list[LedgerEntry]:
         await self.get(portfolio_id)
-        return await asyncio.to_thread(list_ledger_entries, self._config.portfolio_db, portfolio_id)
+        return await asyncio.to_thread(list_ledger_entries, self._database, portfolio_id)
 
     async def create(
         self,
@@ -156,7 +169,7 @@ class PortfolioOperations:
                 status=PortfolioStatus.ACTIVE,
                 strategy_binding=strategy_binding,
             )
-            await asyncio.to_thread(create_portfolio, self._config.portfolio_db, portfolio)
+            await asyncio.to_thread(create_portfolio, self._database, portfolio)
         logger.info("Created Portfolio %s", portfolio.id)
         return portfolio
 
@@ -182,7 +195,7 @@ class PortfolioOperations:
                 ),
                 updated_at=datetime.now(UTC),
             )
-            await asyncio.to_thread(update_portfolio_metadata, self._config.portfolio_db, updated)
+            await asyncio.to_thread(update_portfolio_metadata, self._database, updated)
         logger.info("Updated Portfolio %s", portfolio_id)
         return updated
 
@@ -192,7 +205,7 @@ class PortfolioOperations:
             if portfolio.status is PortfolioStatus.ARCHIVED:
                 raise PortfolioAlreadyArchivedError(f"Portfolio is already archived: {portfolio_id}")
             archived = replace(portfolio, status=PortfolioStatus.ARCHIVED, updated_at=datetime.now(UTC))
-            await asyncio.to_thread(update_portfolio_metadata, self._config.portfolio_db, archived)
+            await asyncio.to_thread(update_portfolio_metadata, self._database, archived)
         logger.info("Archived Portfolio %s", portfolio_id)
         return archived
 
@@ -202,7 +215,7 @@ class PortfolioOperations:
             if portfolio.status is PortfolioStatus.ACTIVE:
                 raise PortfolioAlreadyActiveError(f"Portfolio is already active: {portfolio_id}")
             restored = replace(portfolio, status=PortfolioStatus.ACTIVE, updated_at=datetime.now(UTC))
-            await asyncio.to_thread(update_portfolio_metadata, self._config.portfolio_db, restored)
+            await asyncio.to_thread(update_portfolio_metadata, self._database, restored)
         logger.info("Restored Portfolio %s", portfolio_id)
         return restored
 
@@ -402,7 +415,7 @@ class PortfolioOperations:
         async with self._mutation_lock:
             portfolio = await self.get(portfolio_id)
             _require_active(portfolio)
-            ledger = await asyncio.to_thread(list_ledger_entries, self._config.portfolio_db, portfolio_id)
+            ledger = await asyncio.to_thread(list_ledger_entries, self._database, portfolio_id)
             target = _correction_target(ledger, target_entry_id)
             if isinstance(replacement_payload, Void):
                 raise PortfolioCorrectionError("correction replacement cannot be VOID")
@@ -623,7 +636,7 @@ class PortfolioOperations:
             ledgers = {
                 portfolio_id: await asyncio.to_thread(
                     list_ledger_entries,
-                    self._config.portfolio_db,
+                    self._database,
                     portfolio_id,
                 )
                 for portfolio_id in portfolio_ids
@@ -636,7 +649,7 @@ class PortfolioOperations:
             for draft in drafts:
                 if isinstance(draft.broker_account_id, _AutoBrokerAccount) and draft.portfolio_id not in locations:
                     state = await asyncio.to_thread(
-                        get_portfolio_state_with_attribution, self._config.portfolio_db, draft.portfolio_id
+                        get_portfolio_state_with_attribution, self._database, draft.portfolio_id
                     )
                     locations[draft.portfolio_id] = _unique_economic_location(state)
             resolved_drafts = tuple(
@@ -656,7 +669,7 @@ class PortfolioOperations:
             try:
                 states = await asyncio.to_thread(
                     append_ledger_operation,
-                    self._config.portfolio_db,
+                    self._database,
                     entries,
                 )
             except PortfolioSequenceConflictError as exc:
