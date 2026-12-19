@@ -34,7 +34,9 @@ investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --js
 | `backtest.inspect_max_symbols` | 1000 | 单次行情检查的标的数上限 |
 | `backtest.max_log_preview_chars` | 32768 | 回执中警告和错误预览的字符数上限 |
 
-工作区和状态目录必须位于实例根目录内，彼此独立且不能嵌套。避免仅大小写或 Unicode 规范化形式不同的别名、保留文件名和符号链接。移动目录要先停写，保存完整副本，在独立副本上核对新布局。`config set` 不负责搬迁数据。
+实例根目录可以是符号链接。InvestOrch 先解析根目录，再定位各个相对路径。工作区和状态目录也可以使用链接，目标必须位于实际的实例根目录内，彼此独立且不能嵌套。行情和回测路径使用链接时，也按目标位置检查各自的上级目录限制。
+
+避免仅大小写或 Unicode 规范化形式不同的别名及保留文件名。移动目录要先停写，保存完整副本，在独立副本上核对新布局。`config set` 不负责搬迁数据。
 
 可选的 `archive_exclusions` 记录接管时提取的后台任务相对目录。宿主还可通过 Core 登记后续使用过的目录，包括临时覆盖值，保存在 `<state>/workspace-exclusions.json`。请把后台目录与策略、结果、`skills`、`MEMORY.md` 分开。详见[备份范围](Backup_and_Recovery.zh-CN.md)。
 

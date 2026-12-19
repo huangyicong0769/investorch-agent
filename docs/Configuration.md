@@ -34,7 +34,9 @@ investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --js
 | `backtest.inspect_max_symbols` | 1000 | Maximum symbols per inspection. |
 | `backtest.max_log_preview_chars` | 32768 | Maximum characters of warning and error text in the receipt. |
 
-Workspace and state must be distinct, non-overlapping directories under the root. Avoid case and Unicode normalization aliases, reserved filenames and symbolic links. Moving either directory is an offline operation. Stop writers, preserve the entire instance and validate a separate copy with the new layout. The settings command refuses to move data.
+The instance root can be a symbolic link. InvestOrch resolves it before interpreting relative paths. Workspace and state may also use links, provided their targets are separate, non-overlapping directories under the resolved root. The same parent limits apply to linked data and backtest paths.
+
+Avoid case and Unicode normalization aliases and reserved filenames. Moving either directory is an offline operation. Stop writers, preserve the entire instance and validate a separate copy with the new layout. The settings command refuses to move data.
 
 The optional `archive_exclusions` array remembers relative background job paths from an adopted instance. The host can reserve additional paths through Core, including temporary overrides. Core records those in `<state>/workspace-exclusions.json`. Keep private work separate from strategy files, saved results, `skills` and `MEMORY.md`. See [backup scope](Backup_and_Recovery.md).
 

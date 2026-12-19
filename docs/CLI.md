@@ -12,7 +12,7 @@ Both tools offer `doctor`, `upgrade check` and `backup create`. The `investorch`
 
 ## Choose the instance and input
 
-Pass `--root /absolute/directory` once, before the command or after its final subcommand. The default is `~/.investorch`. Use `init` on an empty directory. For an existing 0.3.x directory start with `migrate instance --dry-run --json`. Keep all clients stopped during adoption, migration and backup.
+Pass `--root /absolute/directory` once, before the command or after its final subcommand. The default is `~/.investorch`. Both the default directory and an explicit root can be symbolic links. Use `init` on an empty directory. For an existing 0.3.x directory start with `migrate instance --dry-run --json`. Keep all clients stopped during adoption, migration and backup.
 
 `--input FILE` reads one UTF-8 JSON object. Use `--input -` for stdin. Input and parameter filenames are relative to the caller's directory. Strategy source paths are relative to the instance Workspace. IDs come from command arguments. Unknown keys, duplicate JSON keys and non-finite numbers are rejected. Keep passwords and model credentials out of arguments and data files.
 

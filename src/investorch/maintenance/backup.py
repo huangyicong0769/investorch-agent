@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
+import tomlkit
+
 from investorch.config import CoreConfig, InstanceError, read_bytes
 from investorch.filesystem import within
 from investorch.maintenance.archive import verify_backup
@@ -164,6 +166,30 @@ def _inventory(config: CoreConfig, excluded: dict[Path, str], *, full: bool, sen
     return sources, ignored
 
 
+def _archive_config(config: CoreConfig, scratch: Path) -> Path:
+    """Save included directories where they will be found after a link-free restore."""
+    workspace = config.workspace_dir
+    document = None
+    for key, parent, target in (
+        ("paths.workspace", config.root, workspace),
+        ("paths.state", config.root, config.state_dir),
+        ("backtest.artifact_dir", workspace, config.backtest_artifact_dir),
+    ):
+        if Path(os.path.abspath(parent / config[key])) == target:
+            continue
+        if document is None:
+            document = tomlkit.parse(config._source.decode("utf-8"))
+        section, field = key.split(".")
+        if section not in document:
+            document[section] = tomlkit.table()
+        document[section][field] = _relative(target, parent)
+    if document is None:
+        return config.root_config_path
+    copy = scratch / config.root_config_path.name
+    copy.write_text(tomlkit.dumps(document), encoding="utf-8")
+    return copy
+
+
 def _create(
     config: CoreConfig, output: Path, host: HostBackup | None, sensitive: bool, exclude_artifacts: bool
 ) -> dict:
@@ -236,6 +262,8 @@ def _create(
                 source, schema = path, None
                 if path in databases:
                     source, schema = _snapshot_database(path, scratch)
+                elif path == config.root_config_path:
+                    source = _archive_config(config, scratch)
                 elif host is not None and path == root / LEGACY_CONFIG and not sensitive:
                     source = scratch / LEGACY_CONFIG
                     source.write_bytes(host.safe_config)

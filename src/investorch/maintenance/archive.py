@@ -201,7 +201,7 @@ def verify_backup(path: str | Path) -> dict:
 
 def restore_backup(path: str | Path, destination: str | Path) -> dict:
     """Restore into a new or empty directory, leaving the archive and original root alone."""
-    dest = Path(destination).expanduser().absolute()
+    dest = Path(destination).expanduser().resolve()
     if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
         raise BackupError("A new or empty destination directory is required")
     if not dest.parent.is_dir():

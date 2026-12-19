@@ -37,10 +37,10 @@ def _overlap(a: Path, b: Path) -> bool:
 
 def _validate(config: CoreConfig, value: str) -> Path:
     workspace = config.workspace_dir
-    path = workspace / safe_path(value)
+    path = (workspace / safe_path(value)).resolve()
     if (
         not value.strip()
-        or path.resolve() != path
+        or not path.is_relative_to(workspace)
         or (path.exists() and not path.is_dir())
         or any(
             _overlap(path, reserved)
@@ -67,15 +67,17 @@ def reservations(config: CoreConfig, raw: bytes | None) -> set[str]:
 
 def reserve_workspace_path(config: CoreConfig, value: str) -> None:
     """Remember a private job directory, including paths from earlier client settings."""
-    _validate(config, value)
+    resolved = _validate(config, value).relative_to(config.workspace_dir).as_posix()
     with maintenance_lock(config.root):
         config.check_current()
         if not config.root_config_path.is_file() or not config.portfolio_db.is_file():
             raise BackupError("Initialize or adopt the business instance before reserving paths.")
         path = config.state_dir / EXCLUSIONS_FILE
         current = reservations(config, read_bytes(path))
-        if value not in current and value != DEFAULT_JOB_DIR:
-            write_private(path, (json.dumps(sorted(current | {value})) + "\n").encode(), replace=path.exists())
+        # Keep old output private even if the user later repoints the link.
+        updated = current | ({value, resolved} - {DEFAULT_JOB_DIR})
+        if updated != current:
+            write_private(path, (json.dumps(sorted(updated)) + "\n").encode(), replace=path.exists())
 
 
 def exclusions(config: CoreConfig, jobs: set[str], *, full: bool, exclude_artifacts: bool) -> dict[Path, str]:

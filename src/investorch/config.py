@@ -39,9 +39,10 @@ def resolve_root(root: str | Path | None) -> Path:
     directory = Path.home() / ".investorch" if root is None else Path(root).expanduser()
     if not directory.is_absolute():
         raise ConfigError("The instance root must be an absolute directory.")
-    if directory.is_symlink():
-        raise ConfigError("Use the actual instance directory instead of a symbolic link.")
-    directory = directory.resolve()
+    try:
+        directory = directory.resolve()
+    except (OSError, RuntimeError) as error:
+        raise ConfigError("Cannot resolve the instance root.") from error
     if directory.exists() and not directory.is_dir():
         raise ConfigError("The instance root must be a directory.")
     return directory
@@ -131,9 +132,7 @@ class CoreConfig:
                     "manifest.json",
                 ):
                     raise ConfigError(f"{key} conflicts with a reserved instance or archive file.")
-                if Path(os.path.abspath(self.root / self[key])) != resolved or (
-                    resolved.exists() and not resolved.is_dir()
-                ):
+                if resolved.exists() and not resolved.is_dir():
                     raise ConfigError(f"{key} must point to a directory inside the instance.")
             if self.portfolio_db.is_symlink():
                 raise ConfigError("Refusing a symbolic link for portfolio.db.")
