@@ -13,11 +13,12 @@ from importlib.metadata import version
 from pathlib import Path
 
 from investorch import api
+from investorch.cli import backtest
 from investorch.cli.common import CliError, decode_json
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
 
 SCHEMA_VERSION = 1
-CAPABILITIES = ["config", "migrate"]
+CAPABILITIES = ["backtest", "config", "migrate"]
 
 
 class Parser(argparse.ArgumentParser):
@@ -54,6 +55,7 @@ def _parser() -> Parser:
         action="store_true",
         help="Start a new ledger when investorch.toml is the only existing file",
     )
+    backtest.add_commands(commands)
     settings = commands.add_parser("config", help="Inspect or change business defaults")
     actions = settings.add_subparsers(dest="action", required=True)
     actions.add_parser("schema", help="Show types, constraints and defaults")
@@ -133,6 +135,8 @@ def _commands(args) -> dict:
             "portfolio_db": str(core.config.portfolio_db),
             "portfolio_schema_version": LATEST_SCHEMA_VERSION,
         }
+    if args.command == "backtest":
+        return backtest.execute(args, api.open_core(root=args.root))
     if args.command == "config":
         return _settings(args)
     raise CliError("USAGE", "Choose a command. Run investorch --help.")
@@ -219,6 +223,8 @@ def main(argv: list[str]) -> int:
             )
         else:
             print(failure, file=sys.stderr)
+            if failure.error["details"]:
+                print(_render(failure.error["details"]), file=sys.stderr)
         return failure.exit_code
 
 
