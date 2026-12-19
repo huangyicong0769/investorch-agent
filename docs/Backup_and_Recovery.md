@@ -15,7 +15,7 @@
 | `investorch.toml` and `mcp.toml` | Excluded | Redacted host settings by default. Raw host and MCP files only with `--include-sensitive-config`. |
 | Market data, provider configuration, jobs, logs, symlinks, migration archives | Excluded | Excluded |
 
-When a Workspace, state or backtest directory is a symbolic link, the archive records its resolved relative path in the copy of `core.toml`. The original settings stay intact. Restore creates ordinary directories. Recreate any other links you need separately.
+When a Workspace, state or backtest directory is a symbolic link, the archive records its resolved relative path in the copy of `core.toml`. The original settings stay intact. Restore creates ordinary directories. Links inside the Workspace are skipped. If a database or another required file is itself a link, back up an offline copy with regular files at those locations.
 
 Keep data-provider credentials, the data vintage and `<state>/migration-archives` separately. Custom job locations are recorded during adoption and by the host. Resolve collisions with business paths before backup. User files, saved strategy source, logs inside results and journals can contain private information even with redaction.
 

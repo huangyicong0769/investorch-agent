@@ -48,8 +48,9 @@ def resolve_root(root: str | Path | None) -> Path:
     return directory
 
 
-def read_bytes(path: Path) -> bytes | None:
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+def read_bytes(path: Path, *, follow_links: bool = True) -> bytes | None:
+    linked = path.is_symlink()
+    if (linked and not follow_links) or ((linked or path.exists()) and not path.is_file()):
         raise ConfigError(f"Expected a regular file for {path.name}.")
     try:
         return path.read_bytes()
@@ -134,8 +135,6 @@ class CoreConfig:
                     raise ConfigError(f"{key} conflicts with a reserved instance or archive file.")
                 if resolved.exists() and not resolved.is_dir():
                     raise ConfigError(f"{key} must point to a directory inside the instance.")
-            if self.portfolio_db.is_symlink():
-                raise ConfigError("Refusing a symbolic link for portfolio.db.")
             # Resolve lazily derived directories now so invalid settings cannot be saved.
             _ = self.cnequity_config_path, self.rqalpha_bundle_dir, self.backtest_artifact_dir
             for value in self.archive_exclusions:

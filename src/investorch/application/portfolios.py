@@ -130,7 +130,7 @@ class PortfolioOperations:
         # cached absolute path alone can be redirected by replacing a parent.
         try:
             path = self._paths.portfolio_db
-            if path.is_file() and not path.is_symlink() and path.resolve() == self._path:
+            if path.is_file() and path.resolve() == self._path:
                 return self._path
         except (ValueError, RuntimeError, OSError):
             pass

@@ -61,22 +61,22 @@ def _from_projection(root: Path, data: dict) -> CoreConfig:
     return CoreConfig.from_bytes(root, encoded)
 
 
-def _database_paths(root: Path) -> list[Path]:
-    """Find possible old databases without choosing a winner or following links."""
+def _database_paths(root: Path) -> set[Path]:
+    """Count distinct ledger targets without descending into linked directories."""
 
     def raise_error(error):
         raise error
 
-    result = []
+    result = set()
     for current, directories, names in os.walk(root, followlinks=False, onerror=raise_error):
         if "portfolio.db" in names or "portfolio.db" in directories:
-            result.append(Path(current) / "portfolio.db")
+            result.add((Path(current) / "portfolio.db").resolve())
     return result
 
 
 def _require_files(config: CoreConfig) -> Path:
     db = config.portfolio_db
-    if not db.is_file() or db.is_symlink():
+    if not db.is_file():
         raise InstanceError(
             f"Missing or unsafe database at {db}. Restore a verified backup. Initialization cannot replace it."
         )
@@ -84,7 +84,8 @@ def _require_files(config: CoreConfig) -> Path:
         raise InstanceError(
             f"Missing workspace at {config.workspace_dir}. Check the configured paths before continuing."
         )
-    return db
+    # SQLite sidecars live beside the actual ledger.
+    return db.resolve()
 
 
 def open_instance(root: str | Path | None = None) -> CoreConfig:
@@ -194,7 +195,7 @@ def _inventory(config: CoreConfig) -> dict:
     from investorch.portfolio.migration import migrate_portfolio
 
     path = _require_files(config)
-    if _database_paths(config.root) != [path]:
+    if _database_paths(config.root) != {path}:
         raise InstanceError("More than one possible portfolio.db. Isolate the verified instance before adoption.")
     artifacts = config.backtest_artifact_dir
     workspace = config.workspace_dir

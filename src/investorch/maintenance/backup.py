@@ -122,11 +122,11 @@ def _inventory(config: CoreConfig, excluded: dict[Path, str], *, full: bool, sen
     state, root = config.state_dir, config.root
     sources, ignored = {}, {}
 
-    def add(path: Path, *, optional=False) -> None:
-        if path.is_symlink() or (path.exists() and not path.is_file()):
+    def add(path: Path, *, optional=False, redacted=False) -> None:
+        if (path.is_symlink() and not redacted) or (path.exists() and not path.is_file()):
             raise BackupError(f"Required a regular file for {_relative(path, root)}")
         if path.is_file():
-            sources[path] = file_state(path)
+            sources[path] = file_state(path.resolve() if redacted else path)
         elif not optional:
             raise BackupError(f"Missing required file {_relative(path, root)}")
 
@@ -157,7 +157,7 @@ def _inventory(config: CoreConfig, excluded: dict[Path, str], *, full: bool, sen
         add(state / "skills.json")
         add(state / "harness.json", optional=True)
         add(state / EXCLUSIONS_FILE, optional=True)
-        add(root / LEGACY_CONFIG)
+        add(root / LEGACY_CONFIG, redacted=not sensitive)
         if sensitive:
             add(root / "mcp.toml", optional=True)
         journals = state / "sessions"
@@ -215,7 +215,7 @@ def _create(
         )
     state = config.state_dir
     saved = state / EXCLUSIONS_FILE
-    previous = read_bytes(saved)
+    previous = read_bytes(saved, follow_links=False)
     jobs = reservations(config, previous)
     layout = dict(
         state=_relative(state, root),
@@ -274,7 +274,7 @@ def _create(
             archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
         verify_backup(temporary)
         config.check_current()
-        if previous != read_bytes(saved) or (sources, ignored) != _inventory(
+        if previous != read_bytes(saved, follow_links=False) or (sources, ignored) != _inventory(
             config, skip, full=full, sensitive=sensitive
         ):
             raise BackupError("Sources changed during backup. Stop writers and retry.")

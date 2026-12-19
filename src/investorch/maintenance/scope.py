@@ -73,7 +73,7 @@ def reserve_workspace_path(config: CoreConfig, value: str) -> None:
         if not config.root_config_path.is_file() or not config.portfolio_db.is_file():
             raise BackupError("Initialize or adopt the business instance before reserving paths.")
         path = config.state_dir / EXCLUSIONS_FILE
-        current = reservations(config, read_bytes(path))
+        current = reservations(config, read_bytes(path, follow_links=False))
         # Keep old output private even if the user later repoints the link.
         updated = current | ({value, resolved} - {DEFAULT_JOB_DIR})
         if updated != current:

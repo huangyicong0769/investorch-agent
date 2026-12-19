@@ -96,7 +96,7 @@ def doctor_checks(root: str | Path | None = None, upgrade: bool = False) -> list
 
 
 def _portfolio(path, add):
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file():
         add(
             "portfolio_schema",
             "error",
@@ -106,6 +106,7 @@ def _portfolio(path, add):
         )
         return
     try:
+        path = path.resolve()
         if uses_wal(path):
             add(
                 "portfolio_schema",
