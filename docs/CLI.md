@@ -4,6 +4,12 @@
 
 `investorch` and `python -m investorch` use the same command tree. With no arguments they print help and leave the instance untouched. Run `investorch version --json` for the installed version, JSON schema, portfolio schema and capabilities. Each native subcommand supports `--help`.
 
+## Agent commands
+
+Install `investorch-harness` separately for `investorch-agent`. Run that command alone for the TUI, or use `web`, `--plain`, `--update` and `migrate sessions` on the client. Core only reports `MOVED_TO_HARNESS` for those legacy invocations. The hint for Session migration starts with `--dry-run`. Check the selected instance and database before applying a migration. If an option cannot be carried over safely, the hint opens help. No client runs automatically.
+
+Both tools offer `doctor`, `upgrade check` and `backup create`. The `investorch` commands cover business data. The `investorch-agent` equivalents include client state and Sessions. See [backup scopes](Backup_and_Recovery.md).
+
 ## Choose the instance and input
 
 Pass `--root /absolute/directory` once, before the command or after its final subcommand. The default is `~/.investorch`. Use `init` on an empty directory. For an existing 0.3.x directory start with `migrate instance --dry-run --json`. Keep all clients stopped during adoption, migration and backup.

@@ -34,7 +34,7 @@ def execute(args) -> int:
             if args.include_sensitive_config:
                 raise CliError(
                     "MOVED_TO_HARNESS",
-                    "For sensitive configuration use investorch-agent backup create --include-sensitive-config.",
+                    "For sensitive configuration see investorch-agent backup create --help. Retain the original --root and --output. The --include-sensitive-config option stores unencrypted credentials.",
                 )
             print(
                 "Offline Core backup only. Stop all writers. For a full backup use investorch-agent backup create.",

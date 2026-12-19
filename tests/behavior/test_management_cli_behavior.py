@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -20,24 +21,43 @@ def run_cli(tmp_path, *arguments, stdin=None):
 
 
 @pytest.mark.parametrize(
-    "args,redirect",
+    "args,expected",
     [
-        (["--plain"], "investorch-agent --plain"),
-        (["--json", "web"], "investorch-agent web."),
-        (["--root", "/example", "migrate", "sessions"], "investorch-agent migrate sessions"),
-        (["--update"], "investorch-agent --update"),
-        (["web", "--port", "1234"], "investorch-agent web --port 1234."),
-        (["web", "--port=4321"], "investorch-agent web --port 4321."),
-        (["web", "--port", "private-sentinel"], "investorch-agent web."),
-        (["migrate", "sessions", "--dry-run"], "investorch-agent migrate sessions"),
+        (["--plain"], ["--plain"]),
+        (["--json", "web"], ["web"]),
+        (["--root", "/example", "migrate", "sessions"], ["migrate", "sessions", "--dry-run", "--root", "/example"]),
+        (["--update", "--root=/example"], ["--update", "--root", "/example"]),
+        (["web", "--port", "1234"], ["web", "--port", "1234"]),
+        (["web", "--port=4321", "--root", "/test path"], ["web", "--port", "4321", "--root", "/test path"]),
+        (["web", "--port", "private-sentinel"], ["web", "--help"]),
+        (["web", "--port=1234", "--port=4321"], ["web", "--help"]),
+        (["--update", "--root", "relative"], ["--update", "--help"]),
+        (["--plain", "--other", "private-sentinel"], ["--plain", "--help"]),
+        (["migrate", "sessions", "--dry-run"], ["migrate", "sessions", "--dry-run"]),
+        (["migrate", "sessions", "--database", "one", "--database=two"], ["migrate", "sessions", "--help"]),
+        (["migrate", "sessions", "--database"], ["migrate", "sessions", "--help"]),
+        (
+            ["migrate", "--root=/copy's test", "sessions", "--database", "trial $(echo test).db", "--dry-run"],
+            ["migrate", "sessions", "--dry-run", "--root", "/copy's test", "--database", "trial $(echo test).db"],
+        ),
     ],
 )
-def test_moved_clients_never_create_an_instance(tmp_path, args, redirect):
+def test_moved_clients_never_create_an_instance(tmp_path, args, expected):
     result = run_cli(tmp_path, *args, "--json")
     assert result.returncode == 2
     assert "private-sentinel" not in result.stdout + result.stderr
-    assert redirect in json.loads(result.stdout)["error"]["message"]
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "MOVED_TO_HARNESS"
+    assert error["details"]["argv"] == ["investorch-agent", *expected]
+    assert shlex.split(error["message"].split("Use ", 1)[1]) == error["details"]["argv"]
     assert not (tmp_path / "home/.investorch").exists()
+
+
+def test_ambiguous_database_is_rejected_before_migration(tmp_path):
+    db = tmp_path / "test.db"
+    result = run_cli(tmp_path, "migrate", "portfolio", "--database", str(db), f"--database={db}", "--json")
+    assert result.returncode == 2 and json.loads(result.stdout)["error"]["code"] == "USAGE"
+    assert not db.exists()
 
 
 def test_discovery_never_loads_clients_or_writes_an_instance(tmp_path):
@@ -48,6 +68,7 @@ def test_discovery_never_loads_clients_or_writes_an_instance(tmp_path):
             assert json.loads(result.stdout)["schema_version"] == 1
         else:
             assert "investorch-agent" in result.stdout
+            assert "web" not in result.stdout.partition("}")[0]
     assert not (tmp_path / "home/.investorch").exists()
     code = """
 import investorch.api, investorch.application.portfolios, investorch.cli,sys
@@ -124,7 +145,7 @@ def test_sensitive_config_option_requires_the_full_client(tmp_path):
     output = tmp_path / "business.zip"
     result = run_cli(tmp_path, "backup", "create", "--output", str(output), "--include-sensitive-config", "--json")
     assert result.returncode == 2
-    assert "investorch-agent backup create --include-sensitive-config" in json.loads(result.stdout)["error"]["message"]
+    assert "investorch-agent backup create --help" in json.loads(result.stdout)["error"]["message"]
     assert not output.exists()
 
 

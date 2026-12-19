@@ -7,6 +7,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -44,7 +45,11 @@ def _parser() -> Parser:
     parser = Parser(
         prog="investorch",
         description="Manage local investment records and backtests.",
-        epilog="Upgrading from 0.3.3? Check migrate instance --dry-run first. The separate investorch-agent command starts the TUI, plain console or Web UI.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Upgrading from 0.3.3? Check migrate instance --dry-run first.\n"
+            "Use investorch-agent for the TUI, Web UI, plain console, Skills and Session migration."
+        ),
     )
     parser.set_defaults(root=None, json=False)
     commands = parser.add_subparsers(dest="command")
@@ -86,8 +91,6 @@ def _parser() -> Parser:
     database.add_argument(
         "--dry-run", action="store_true", help="Inspect without creating an archive or writing any files"
     )
-    targets.add_parser("sessions", help="Moved to investorch-agent")
-    commands.add_parser("web", help="Moved to investorch-agent").add_argument("--port")
     commands.add_parser("data", help="Forward arguments unchanged to CNEquity. Place --root before data.")
     return parser
 
@@ -195,18 +198,45 @@ def _command_index(argv: list[str], start: int = 0) -> int:
     return index
 
 
-def _web_redirect(arguments: list[str]) -> str:
-    """Carry a valid port forward without reflecting arbitrary input."""
-    for index, value in enumerate(arguments):
-        if value == "--port" and index + 1 < len(arguments):
-            port = arguments[index + 1]
-        elif value.startswith("--port="):
-            port = value.split("=", 1)[1]
-        else:
-            continue
-        if len(port) <= 5 and port.isascii() and port.isdecimal() and 1 <= int(port) <= 65535:
-            return f"web --port {int(port)}"
-    return "web"
+def _client_hint(command: str, options: list[str]) -> CliError:
+    """Suggest a safe client command without launching it or echoing unknown arguments."""
+    target = ["investorch-agent", *command.split()]
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--root", action="append")
+    if command == "web":
+        parser.add_argument("--port", action="append")
+    if command == "migrate sessions":
+        parser.add_argument("--database", action="append")
+        parser.add_argument("--dry-run", action="store_true")
+
+    try:
+        args, extra = parser.parse_known_args(options)
+        if extra:
+            raise ValueError
+        if command == "web" and args.port:
+            (port,) = args.port
+            if not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535):
+                raise ValueError
+            target.extend(["--port", str(int(port))])
+        if command == "migrate sessions":
+            target.append("--dry-run")
+        for key in ("root", "database"):
+            if values := getattr(args, key, None):
+                (value,) = values
+                if not value.strip() or not value.isprintable() or value.startswith("-"):
+                    raise ValueError
+                if key == "root" and not Path(value).is_absolute():
+                    raise ValueError
+                target.extend([f"--{key}", value])
+    except (argparse.ArgumentError, ValueError):
+        target = ["investorch-agent", *command.split(), "--help"]
+
+    return CliError(
+        "MOVED_TO_HARNESS",
+        f"This command moved to investorch-harness. Use {shlex.join(target)}",
+        details={"argv": target},
+    )
 
 
 def _run(argv: list[str]) -> int:
@@ -223,19 +253,16 @@ def _run(argv: list[str]) -> int:
         args = parser.parse_args(argv[:end])
         return _data(argv[end:], args.root)
     second = _command_index(argv, index + 1)
-    if command in {"--plain", "--update", "web"} or (
-        command == "migrate" and argv[second : second + 1] == ["sessions"]
-    ):
-        replacement = "migrate sessions" if command == "migrate" else command
-        if command == "web":
-            replacement = _web_redirect(argv[index + 1 :])
-        raise CliError(
-            "MOVED_TO_HARNESS", f"This client moved to investorch-harness. Use investorch-agent {replacement}."
-        )
+    if command in {"--plain", "--update", "web"}:
+        raise _client_hint(command, argv[:index] + argv[index + 1 :])
+    if command == "migrate" and argv[second : second + 1] == ["sessions"]:
+        raise _client_hint("migrate sessions", argv[:index] + argv[index + 1 : second] + argv[second + 1 :])
     if command == "--version":
         argv = [*argv[:index], "version", *argv[index + 1 :]]
     args = parser.parse_args(argv)
     if args.command == "migrate" and args.action == "portfolio":
+        if sum(value == "--database" or value.startswith("--database=") for value in argv) > 1:
+            raise CliError("USAGE", "Provide --database only once to identify one ledger.")
         return _migrate_portfolio(args)
     if args.command == "backup":
         return backup.execute(args)
@@ -300,7 +327,7 @@ def main(argv: list[str]) -> int:
             )
         else:
             print(failure, file=sys.stderr)
-            if failure.error["details"]:
+            if failure.error["details"] and failure.error["code"] != "MOVED_TO_HARNESS":
                 print(_render(failure.error["details"]), file=sys.stderr)
         return failure.exit_code
 
