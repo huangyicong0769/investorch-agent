@@ -13,15 +13,14 @@ from contextlib import closing, nullcontext
 from pathlib import Path, PurePosixPath
 
 from investorch.config import FILENAME, ConfigError, CoreConfig
+from investorch.filesystem import identity, within
 from investorch.maintenance.instance import LEGACY_CONFIG
 from investorch.maintenance.scope import (
     EXCLUSIONS_FILE,
     BackupError,
     exclusions,
-    identity,
     reservations,
     safe_path,
-    within,
 )
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioStorageError
 from investorch.portfolio.schema import validate_schema
@@ -66,7 +65,7 @@ def _layout(manifest: dict) -> tuple[dict, str]:
     for value in layout.values():
         safe_path(value)
     state, workspace = map(PurePosixPath, (layout["state"], layout["workspace"]))
-    if workspace.is_relative_to(state) or state.is_relative_to(workspace):
+    if within(workspace, state) or within(state, workspace):
         raise BackupError("Overlapping storage and workspace paths")
     if layout["portfolio_db"] != str(state / "portfolio.db") or (
         scope == "full"

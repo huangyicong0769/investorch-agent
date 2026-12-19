@@ -120,14 +120,21 @@ class PortfolioOperations:
     """Manage a ledger through short-lived storage calls on one instance."""
 
     def __init__(self, *, config: PortfolioPaths) -> None:
-        self._path = config.portfolio_db
+        self._paths = config
+        self._path = config.portfolio_db.resolve()
         self._mutation_lock = asyncio.Lock()
 
     @property
     def _database(self) -> Path:
-        if self._path.is_symlink() or not self._path.is_file():
-            raise PortfolioSchemaError("Portfolio database is missing or unsafe. Restore a verified backup.")
-        return self._path
+        # Re-evaluate the original root constraint on each storage call. A
+        # cached absolute path alone can be redirected by replacing a parent.
+        try:
+            path = self._paths.portfolio_db
+            if path.is_file() and not path.is_symlink() and path.resolve() == self._path:
+                return self._path
+        except (ValueError, RuntimeError, OSError):
+            pass
+        raise PortfolioSchemaError("Portfolio database is missing or unsafe. Restore a verified backup.")
 
     async def get(self, portfolio_id: str) -> Portfolio:
         portfolio = await asyncio.to_thread(get_portfolio, self._database, portfolio_id)

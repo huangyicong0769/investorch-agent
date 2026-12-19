@@ -95,3 +95,29 @@ def test_links_and_old_evidence_never_become_empty_instances(tmp_path):
         init_core(root=root)
     assert set(root.iterdir()) == {legacy}
     assert init_core(root=root, from_config_only=True).config.workspace_dir == root / "old"
+
+
+@pytest.mark.parametrize(
+    "workspace",
+    ["State", "STATE/results", "État/child", "core.toml/sub", "INVESTORCH.TOML", "mcp.toml", "manifest.json"],
+)
+def test_case_and_normalization_aliases_rejected_before_writing(tmp_path, workspace):
+    state = "E\u0301tat" if workspace.startswith("É") else "state"
+    with pytest.raises(ConfigError):
+        init_core(root=tmp_path / "empty", workspace=workspace, state=state)
+    assert not list(tmp_path.iterdir())
+
+
+async def test_old_service_cannot_be_redirected_to_another_database(tmp_path):
+    from investorch.api import PortfolioSchemaError
+
+    a = init_core(root=tmp_path / "a")
+    b = init_core(root=tmp_path / "b")
+    original = a.config.state_dir
+    original.rename(tmp_path / "safe")
+    original.symlink_to(b.config.state_dir, target_is_directory=True)
+    with pytest.raises(PortfolioSchemaError):
+        await a.portfolios.create(name="wrong target", base_currency="CNY")
+    with pytest.raises(PortfolioSchemaError):
+        await a.portfolios.list()
+    assert not await b.portfolios.list()

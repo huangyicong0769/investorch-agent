@@ -1,6 +1,16 @@
 """Shared path resolution, display, and file validation for the Workspace."""
 
-from pathlib import Path
+import unicodedata
+from pathlib import Path, PurePosixPath
+
+
+def identity(value: str) -> str:
+    """Compare paths conservatively on case- and normalization-insensitive filesystems."""
+    return unicodedata.normalize("NFC", value).casefold()
+
+
+def within(path: Path, parent: Path) -> bool:
+    return PurePosixPath(identity(str(path))).is_relative_to(identity(str(parent)))
 
 
 def resolve_workspace_path(workspace_root: str | Path, path: str) -> Path:

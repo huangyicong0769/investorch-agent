@@ -13,6 +13,7 @@ import tomlkit
 from pydantic import ValidationError
 
 from investorch.config_schema import BusinessConfig, resolve_under_root
+from investorch.filesystem import identity, within
 
 FORMAT_VERSION = 1
 FILENAME = "core.toml"
@@ -120,10 +121,19 @@ class CoreConfig:
     def __post_init__(self):
         try:
             workspace, state = self.workspace_dir, self.state_dir
-            if self.root in (workspace, state) or workspace.is_relative_to(state) or state.is_relative_to(workspace):
+            if self.root in (workspace, state) or within(workspace, state) or within(state, workspace):
                 raise ConfigError("Workspace and state must be separate strict subdirectories of the instance root.")
             for key, resolved in (("paths.workspace", workspace), ("paths.state", state)):
-                if (self.root / self[key]).is_symlink() or (resolved.exists() and not resolved.is_dir()):
+                if identity(resolved.relative_to(self.root).parts[0]) in (
+                    FILENAME,
+                    "investorch.toml",
+                    "mcp.toml",
+                    "manifest.json",
+                ):
+                    raise ConfigError(f"{key} conflicts with a reserved instance or archive file.")
+                if Path(os.path.abspath(self.root / self[key])) != resolved or (
+                    resolved.exists() and not resolved.is_dir()
+                ):
                     raise ConfigError(f"{key} must point to a directory inside the instance.")
             if self.portfolio_db.is_symlink():
                 raise ConfigError("Refusing a symbolic link for portfolio.db.")

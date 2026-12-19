@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import unicodedata
 from pathlib import Path, PurePosixPath
 
 from investorch.config import CoreConfig, read_bytes, write_private
+from investorch.filesystem import within
 from investorch.maintenance.instance import DEFAULT_JOB_DIR
 from investorch.maintenance.lock import maintenance_lock
 
@@ -29,15 +29,6 @@ def safe_path(value: object) -> str:
     ):
         raise BackupError("Unsafe archive path")
     return value
-
-
-def identity(value: str) -> str:
-    """Compare conservatively across case and Unicode normalization conventions."""
-    return unicodedata.normalize("NFC", value).casefold()
-
-
-def within(path: Path, parent: Path) -> bool:
-    return PurePosixPath(identity(str(path))).is_relative_to(identity(str(parent)))
 
 
 def _overlap(a: Path, b: Path) -> bool:

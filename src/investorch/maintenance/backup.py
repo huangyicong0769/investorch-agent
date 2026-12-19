@@ -17,10 +17,11 @@ from importlib.metadata import version
 from pathlib import Path
 
 from investorch.config import CoreConfig, InstanceError, read_bytes
+from investorch.filesystem import within
 from investorch.maintenance.archive import verify_backup
 from investorch.maintenance.database import copy_pair, file_state, sidecars
 from investorch.maintenance.instance import LEGACY_CONFIG
-from investorch.maintenance.scope import EXCLUSIONS_FILE, BackupError, exclusions, reservations, safe_path, within
+from investorch.maintenance.scope import EXCLUSIONS_FILE, BackupError, exclusions, reservations, safe_path
 
 
 @dataclass(frozen=True, slots=True)
