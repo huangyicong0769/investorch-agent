@@ -29,7 +29,8 @@ from investorch.config_schema import (
     PortfolioToolsConfig,
     resolve_under_root,
 )
-from investorch.maintenance.instance import initialize_instance, open_instance
+from investorch.maintenance.diagnostics import doctor_checks, doctor_exit_code
+from investorch.maintenance.instance import initialize_instance, migrate_instance, open_instance
 from investorch.portfolio import (
     LATEST_SCHEMA_VERSION,
     Broker,
@@ -199,6 +200,8 @@ __all__ = [
     "create_broker",
     "create_broker_account",
     "create_portfolio",
+    "doctor_checks",
+    "doctor_exit_code",
     "get_broker",
     "get_broker_account",
     "get_broker_account_portfolio_state",
@@ -211,6 +214,7 @@ __all__ = [
     "list_brokers",
     "list_ledger_entries",
     "list_portfolios",
+    "migrate_instance",
     "migrate_portfolio",
     "open_core",
     "project_portfolio",

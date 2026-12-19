@@ -19,7 +19,7 @@ from investorch.cli.common import CliError, decode_json
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
 
 SCHEMA_VERSION = 1
-CAPABILITIES = ["portfolio", "backtest", "config", "migrate"]
+CAPABILITIES = ["portfolio", "backtest", "config", "migrate", "doctor"]
 
 
 class Parser(argparse.ArgumentParser):
@@ -66,8 +66,19 @@ def _parser() -> Parser:
     change.add_argument("key")
     change.add_argument("--value-json", required=True, metavar="VALUE")
     actions.add_parser("reset", help="Remove an override and restore the default").add_argument("key")
+    commands.add_parser("doctor", help="Inspect business settings, ledger and local data offline")
+    upgrade = commands.add_parser("upgrade", help="Check local upgrade requirements")
+    upgrade.add_subparsers(dest="action", required=True).add_parser("check", help="Read-only upgrade preflight")
     migrate = commands.add_parser("migrate", help="Preflight and perform offline migrations")
     targets = migrate.add_subparsers(dest="action", required=True)
+    instance = targets.add_parser(
+        "instance",
+        help="Adopt an offline 0.3.x instance without moving or migrating its databases",
+        description="Stop all writers and verify a full private copy first. Only core.toml will be created.",
+    )
+    instance.add_argument("--dry-run", action="store_true", help="Report paths and compatibility without writing")
+    instance.add_argument("--workspace", help="Confirmed relative Workspace when investorch.toml is absent")
+    instance.add_argument("--state", help="Confirmed relative state directory when investorch.toml is absent")
     database = targets.add_parser("portfolio", help="Upgrade an existing portfolio database to v6")
     database.add_argument("--database", type=Path, help="Explicit database path independent of the instance root")
     database.add_argument(
@@ -126,6 +137,11 @@ def _commands(args) -> dict:
             "portfolio_schema_version": LATEST_SCHEMA_VERSION,
             "capabilities": CAPABILITIES,
         }
+    if args.command == "migrate" and args.action == "instance":
+        report = api.migrate_instance(root=args.root, dry_run=args.dry_run, workspace=args.workspace, state=args.state)
+        if not report["safe"]:
+            raise CliError("ADOPTION_BLOCKED", report["reason"], exit_code=4, details=report)
+        return report
     if args.command == "init":
         core = api.init_core(
             root=args.root, workspace=args.workspace, state=args.state, from_config_only=args.from_config_only
@@ -183,6 +199,20 @@ def _run(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.command == "migrate" and args.action == "portfolio":
         return _migrate_portfolio(args)
+    if args.command in ("doctor", "upgrade"):
+        checks = api.doctor_checks(root=args.root, upgrade=args.command == "upgrade")
+        code = api.doctor_exit_code(checks)
+        if args.json:
+            print(json.dumps({"scope": "core", "checks": checks, "exit_code": code}, ensure_ascii=False))
+        else:
+            print("Core checks. Use investorch-agent doctor for the full instance.")
+            for check in checks:
+                print(f"[{check['status'].upper()}] {check['code']}  {check['summary']}")
+                for key in ("detail", "remediation"):
+                    if check[key]:
+                        print("  " + check[key])
+            print(f"Exit status {code} (0 healthy, 1 warning or unknown, 2 error)")
+        return code
     data = _commands(args)
     if args.json:
         print(

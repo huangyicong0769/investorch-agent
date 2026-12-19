@@ -162,3 +162,120 @@ def initialize_instance(
                     config.portfolio_db.unlink()
                 raise
         return config
+
+
+def uses_wal(path: Path) -> bool:
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    return header[18:20] == b"\x02\x02" or path.with_name(path.name + "-wal").exists()
+
+
+def _inventory(config: CoreConfig) -> dict:
+    """Inspect evidence, never opening a WAL database on the source during preflight."""
+    from investorch.filesystem import resolve_workspace_path
+    from investorch.portfolio.migration import migrate_portfolio
+
+    path = _require_files(config)
+    if _database_paths(config.root) != [path]:
+        raise InstanceError("More than one possible portfolio.db. Isolate the verified instance before adoption.")
+    artifacts = config.backtest_artifact_dir
+    workspace = config.workspace_dir
+    evidence = {
+        "root": str(config.root),
+        "config_path": str(config.root_config_path),
+        "workspace_dir": str(workspace),
+        "state_dir": str(config.state_dir),
+        "portfolio_db": str(path),
+        "backtest_artifact_dir": str(artifacts),
+        "saved_runs": sum(
+            1 for p in artifacts.iterdir() if not p.is_symlink() and p.is_dir() and (p / "request.json").is_file()
+        )
+        if artifacts.is_dir()
+        else 0,
+        "host_files": {"skills": (workspace / "skills").is_dir(), "memory": (workspace / "MEMORY.md").is_file()},
+        "excluded": ["models", "agents", "secrets", "mcp", "sessions", "skills", "execution"],
+        "archive_exclusions": list(config.archive_exclusions),
+        "settings": config.public(),
+    }
+    if uses_wal(path):
+        return {
+            **evidence,
+            "safe": False,
+            "source_schema_version": None,
+            "status": "unknown",
+            "reason": "A WAL database cannot be inspected without side effects. Checkpoint offline with its owner and switch to journal_mode=DELETE before adoption.",
+        }
+    report = migrate_portfolio(path, dry_run=True)
+    if report.source_schema_version == 0:
+        raise InstanceError("Cannot adopt an uninitialized database.")
+    bindings = []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+        for portfolio, source in connection.execute(
+            "SELECT portfolio_id,strategy_source_path FROM portfolios WHERE strategy_source_path IS NOT NULL ORDER BY portfolio_id"
+        ):
+            try:
+                present = resolve_workspace_path(workspace, source).is_file()
+            except (OSError, RuntimeError, ValueError):
+                present = False
+            bindings.append({"portfolio_id": portfolio, "source_available": present})
+    return {
+        **evidence,
+        "safe": report.safe,
+        "reason": report.reason,
+        "status": "ready" if report.safe else "blocked",
+        "source_schema_version": report.source_schema_version,
+        "portfolio_count": report.portfolio_count,
+        "ledger_entry_count": report.ledger_entry_count,
+        "requires_database_migration": report.source_schema_version != LATEST_SCHEMA_VERSION,
+        "bindings": bindings,
+    }
+
+
+def migrate_instance(
+    *, root: str | Path | None = None, dry_run: bool = False, workspace: str | None = None, state: str | None = None
+) -> dict:
+    """Adopt an offline 0.3.x root by publishing only its business settings."""
+    directory = resolve_root(root)
+    if not directory.is_dir():
+        raise InstanceError("No legacy root. For a new instance use investorch init.")
+    legacy = directory / LEGACY_CONFIG
+    source = read_bytes(legacy)
+    if source is not None and set(directory.iterdir()) == {legacy}:
+        raise InstanceError(
+            "Only investorch.toml is present. Restore missing data or use init --from-config-only for a confirmed new installation."
+        )
+    proposed = _legacy_projection(directory, source, workspace, state)
+    with maintenance_lock(directory):
+        if read_bytes(legacy) != source:
+            raise ConfigError("Legacy configuration changed. Stop all writers and repeat the preflight.")
+        existing = CoreConfig.load(directory)
+        if existing._source is not None:
+            diff = [
+                f"{k}.{name}"
+                for k, group in proposed.public().items()
+                for name, value in group.items()
+                if existing[f"{k}.{name}"] != value
+            ]
+            if existing.archive_exclusions != proposed.archive_exclusions:
+                diff.append("archive_exclusions")
+            if diff:
+                return {
+                    "root": str(directory),
+                    "status": "conflict",
+                    "safe": False,
+                    "diff": sorted(diff),
+                    "dry_run": dry_run,
+                    "reason": "Conflicting existing settings. Inspect core.toml and keep the current business data.",
+                }
+        report = _inventory(proposed)
+        report.update(dry_run=dry_run, legacy_config=str(legacy) if source is not None else None)
+        if not report["safe"]:
+            return report
+        if existing._source is not None:
+            report["status"] = "already_adopted"
+        elif not dry_run:
+            if read_bytes(legacy) != source:
+                raise ConfigError("Legacy configuration changed during preflight.")
+            write_private(proposed.root_config_path, proposed._source)
+            report["status"] = "adopted"
+        return report

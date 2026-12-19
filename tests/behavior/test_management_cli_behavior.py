@@ -70,3 +70,26 @@ def test_cli_invalid_json_and_config_changes_are_safe(tmp_path):
         assert not json.loads(result.stdout)["ok"] and result.returncode == 2
         assert "sentinel" not in result.stdout + result.stderr
     assert (root / "core.toml").read_bytes() == before
+
+
+@pytest.mark.parametrize("command", [("doctor",), ("upgrade", "check")])
+def test_management_checks_new_root_without_creating_it(tmp_path, command):
+    root = tmp_path / "not-initialized"
+    result = run_cli(tmp_path, *command, "--root", str(root), "--json")
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["exit_code"] == 1 and report["scope"] == "core"
+    assert any(check["code"] == "config" and check["status"] == "warning" for check in report["checks"])
+    assert not root.exists()
+
+
+def test_doctor_invalid_configuration_reports_error_without_secret_values(tmp_path):
+    root = tmp_path / "invalid"
+    root.mkdir()
+    file = root / "core.toml"
+    original = b'format_version=1\n[secrets]\nkey="secret-sentinel"\n'
+    file.write_bytes(original)
+    result = run_cli(tmp_path, "doctor", "--root", str(root), "--json")
+    assert result.returncode == 2 and json.loads(result.stdout)["exit_code"] == 2
+    assert "secret-sentinel" not in result.stdout + result.stderr
+    assert file.read_bytes() == original and list(root.iterdir()) == [file]
