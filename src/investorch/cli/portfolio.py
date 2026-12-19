@@ -210,7 +210,7 @@ def _failure(error: Exception) -> CliError:
             "PORTFOLIO_ARCHIVED",
             "Portfolio is archived.",
             exit_code=4,
-            details={"portfolio_id": str(error).split(": ")[-1]},
+            details={"portfolio_id": str(error).removeprefix("Portfolio is archived: ")},
         )
     conflicts = {
         api.PortfolioAlreadyArchivedError: "ALREADY_ARCHIVED",

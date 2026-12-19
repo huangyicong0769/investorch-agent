@@ -264,3 +264,15 @@ async def test_seven_ordinary_replacement_types(tmp_path, kind):
     ledger = await ops.list_ledger(p.id)
     assert ledger[1].payload.target_entry_id == ledger[0].entry_id
     assert ledger[0].effective_at == ledger[2].effective_at
+
+
+def test_archived_receipt_keeps_the_complete_historical_id(tmp_path):
+    from datetime import UTC
+
+    core = api.init_core(root=tmp_path)
+    now = datetime.now(UTC)
+    pid = "portfolio: legacy"
+    api.create_portfolio(core.config.portfolio_db, api.Portfolio(pid, "sample", "CNY", now, now))
+    invoke(tmp_path, "archive", pid)
+    error = invoke(tmp_path, "update", pid, "--name", "test", status=4)
+    assert error["details"] == {"portfolio_id": pid}
