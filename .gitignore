@@ -19,8 +19,6 @@ pip-wheel-metadata/
 
 # Virtual environments
 .venv/
-frontend/node_modules/
-frontend/*.tsbuildinfo
 venv/
 env/
 ENV/
@@ -50,7 +48,6 @@ htmlcov/
 dmypy.json
 
 # Test, notebook, and runtime outputs
-/output/playwright/
 /docs/qualification/
 .ipynb_checkpoints/
 logs/

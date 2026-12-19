@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from investorch.config import AppConfig
+from investorch.config import CoreConfig
 from investorch.portfolio import (
     CashAdjustment,
     CashFlow,
@@ -112,7 +112,7 @@ _UNSET = _Unset()
 class PortfolioOperations:
     """Execute Portfolio application use cases through A1 persistence."""
 
-    def __init__(self, *, config: AppConfig) -> None:
+    def __init__(self, *, config: CoreConfig) -> None:
         self._config = config
         self._mutation_lock = asyncio.Lock()
 

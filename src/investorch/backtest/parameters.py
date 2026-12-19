@@ -2,7 +2,7 @@
 
 from pydantic import ConfigDict, Field
 
-from investorch.config import AppConfig
+from investorch.config import CoreConfig
 from investorch.config_schema import (
     BacktestMatchingType,
     BacktestRuntimeConfig,
@@ -68,7 +68,9 @@ class BacktestOverrides(ConfigSection):
     )
 
 
-def resolve_backtest_parameters(config: AppConfig, overrides: BacktestOverrides | None = None) -> BacktestRuntimeConfig:
+def resolve_backtest_parameters(
+    config: CoreConfig, overrides: BacktestOverrides | None = None
+) -> BacktestRuntimeConfig:
     values = {name: config[f"backtest.{name}"] for name in BacktestRuntimeConfig.model_fields}
     if overrides is not None:
         values.update(overrides.model_dump(exclude_none=True))

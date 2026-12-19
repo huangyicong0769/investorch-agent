@@ -1,1 +1,2 @@
-src/investorch/web/static/assets/*.js whitespace=-blank-at-eol
+*.py text eol=lf
+*.sql text eol=lf

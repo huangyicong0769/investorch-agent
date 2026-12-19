@@ -1,0 +1,226 @@
+"""Local command-line entry point. Only this layer prints or chooses exit codes."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sqlite3
+import subprocess
+import sys
+from dataclasses import asdict
+from importlib.metadata import version
+from pathlib import Path
+
+from investorch import api
+from investorch.cli.common import CliError, decode_json
+from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
+
+SCHEMA_VERSION = 1
+CAPABILITIES = ["config", "migrate"]
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+        self.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print one JSON document")
+        self.add_argument(
+            "--root",
+            type=Path,
+            default=argparse.SUPPRESS,
+            metavar="DIR",
+            help="Absolute instance root (default ~/.investorch)",
+        )
+
+    def error(self, message):
+        # argparse includes untrusted values in most of its error strings.
+        raise CliError("USAGE", f"Invalid command or arguments. Run {self.prog} --help for usage.")
+
+
+def _parser() -> Parser:
+    parser = Parser(
+        prog="investorch",
+        description="Manage local investment records and backtests.",
+        epilog="Upgrading from 0.3.3? Check migrate instance --dry-run first. The separate investorch-agent command starts the TUI, plain console or Web UI.",
+    )
+    parser.set_defaults(root=None, json=False)
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("version", help="Display version, contract and capabilities")
+    init = commands.add_parser("init", help="Create a business instance in an empty directory")
+    init.add_argument("--workspace", help="Workspace directory relative to the root")
+    init.add_argument("--state", help="State directory relative to the root")
+    init.add_argument(
+        "--from-config-only",
+        action="store_true",
+        help="Start a new ledger when investorch.toml is the only existing file",
+    )
+    settings = commands.add_parser("config", help="Inspect or change business defaults")
+    actions = settings.add_subparsers(dest="action", required=True)
+    actions.add_parser("schema", help="Show types, constraints and defaults")
+    actions.add_parser("show", help="Show the effective configuration or a single field").add_argument("key", nargs="?")
+    change = actions.add_parser("set", help="Save one validated default in core.toml")
+    change.add_argument("key")
+    change.add_argument("--value-json", required=True, metavar="VALUE")
+    actions.add_parser("reset", help="Remove an override and restore the default").add_argument("key")
+    migrate = commands.add_parser("migrate", help="Preflight and perform offline migrations")
+    targets = migrate.add_subparsers(dest="action", required=True)
+    portfolio = targets.add_parser("portfolio", help="Upgrade an existing portfolio database to v6")
+    portfolio.add_argument("--database", type=Path, help="Explicit database path independent of the instance root")
+    portfolio.add_argument(
+        "--dry-run", action="store_true", help="Inspect without creating an archive or writing any files"
+    )
+    targets.add_parser("sessions", help="Moved to investorch-agent")
+    commands.add_parser("web", help="Moved to investorch-agent").add_argument("--port")
+    commands.add_parser("data", help="Forward arguments to the optional CNEquity CLI (third-party output)")
+    return parser
+
+
+def _settings(args):
+    if args.action == "schema":
+        return api.CoreSettings.schema()
+    core = api.open_core(root=args.root)
+    config = core.config
+    if args.action == "show" and args.key is None:
+        return {
+            "root": str(config.root),
+            "config_path": str(config.root_config_path),
+            "workspace_dir": str(config.workspace_dir),
+            "state_dir": str(config.state_dir),
+            "portfolio_db": str(config.portfolio_db),
+            "rqalpha_bundle_dir": str(config.rqalpha_bundle_dir),
+            "backtest_artifact_dir": str(config.backtest_artifact_dir),
+            "values": config.public(),
+        }
+    if args.action == "set":
+        config = core.settings.update_many({args.key: decode_json(args.value_json)})
+    elif args.action == "reset":
+        config = core.settings.update_many({}, reset_keys=[args.key])
+    return {"key": args.key, "value": config[args.key]}
+
+
+def _migrate_portfolio(args) -> int:
+    try:
+        if args.database is not None:
+            path = args.database
+        else:
+            config = api.CoreConfig.load(args.root)
+            if not config.root_config_path.is_file():
+                raise api.InstanceError("Adopt core.toml first or pass --database PATH.")
+            path = config.portfolio_db
+        report = api.migrate_portfolio(path, dry_run=args.dry_run)
+    except (PortfolioStorageError, sqlite3.Error, OSError, api.ConfigError, api.InstanceError) as exc:
+        raise CliError("MIGRATION_FAILED", f"Portfolio migration failed: {exc}", exit_code=1) from exc
+    print(json.dumps(asdict(report), indent=2))
+    return int(not report.safe)
+
+
+def _commands(args) -> dict:
+    if args.command == "version":
+        return {
+            "version": version("investorch"),
+            "schema_version": SCHEMA_VERSION,
+            "portfolio_schema_version": LATEST_SCHEMA_VERSION,
+            "capabilities": CAPABILITIES,
+        }
+    if args.command == "init":
+        core = api.init_core(
+            root=args.root, workspace=args.workspace, state=args.state, from_config_only=args.from_config_only
+        )
+        return {
+            "root": str(core.config.root),
+            "config_path": str(core.config.root_config_path),
+            "workspace_dir": str(core.config.workspace_dir),
+            "portfolio_db": str(core.config.portfolio_db),
+            "portfolio_schema_version": LATEST_SCHEMA_VERSION,
+        }
+    if args.command == "config":
+        return _settings(args)
+    raise CliError("USAGE", "Choose a command. Run investorch --help.")
+
+
+def _data(argv):
+    if importlib.util.find_spec("cnequity") is None:
+        raise CliError(
+            "CNEQUITY_MISSING", "The optional cnequity package is required for investorch data.", exit_code=3
+        )
+    config = api.open_core().config
+    return subprocess.run([sys.executable, "-m", "cnequity", *argv], cwd=config.root, check=False).returncode
+
+
+def _render(data):
+    if isinstance(data, dict):
+        return "\n".join(
+            f"{key}  {json.dumps(value, ensure_ascii=False, indent=2) if isinstance(value, (list, dict)) else value}"
+            for key, value in data.items()
+        )
+    return str(data)
+
+
+def _run(argv: list[str]) -> int:
+    parser = _parser()
+    if not argv:
+        parser.print_help()
+        return 0
+    if argv[0] == "data":
+        return _data(argv[1:])
+    if argv[0] in {"--plain", "--update", "web"} or argv[:2] == ["migrate", "sessions"]:
+        replacement = "migrate sessions" if argv[0] == "migrate" else argv[0]
+        if argv[0] == "web":
+            replacement += " --port 8000"
+        raise CliError(
+            "MOVED_TO_HARNESS", f"This client moved to investorch-harness. Use investorch-agent {replacement}."
+        )
+    if argv[0] == "--version":
+        argv = ["version", *argv[1:]]
+    args = parser.parse_args(argv)
+    if args.command == "migrate" and args.action == "portfolio":
+        return _migrate_portfolio(args)
+    data = _commands(args)
+    if args.json:
+        print(
+            json.dumps(
+                {"schema_version": SCHEMA_VERSION, "ok": True, "data": data}, ensure_ascii=False, allow_nan=False
+            )
+        )
+    else:
+        print(_render(data))
+    return 0
+
+
+def _failure(error: Exception) -> CliError:
+    if isinstance(error, CliError):
+        return error
+    if isinstance(error, api.ConfigChangedError):
+        return CliError("CONFIG_CHANGED", str(error), exit_code=4)
+    if isinstance(error, api.ConfigError):
+        return CliError("INVALID_CONFIG", str(error))
+    if isinstance(error, (api.InstanceError, PortfolioSchemaError)):
+        return CliError("INSTANCE_REQUIRES_ATTENTION", str(error), exit_code=3)
+    if isinstance(error, sqlite3.OperationalError) and getattr(error, "sqlite_errorcode", None) in (
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_BUSY,
+    ):
+        return CliError("DATABASE_BUSY", "Database is busy. Check the ledger before retrying.", exit_code=4)
+    return CliError(
+        "OPERATION_FAILED",
+        "Operation failed. Check the instance and any committed records before retrying.",
+        exit_code=1,
+    )
+
+
+def main(argv: list[str]) -> int:
+    try:
+        return _run(argv)
+    except Exception as error:
+        failure = _failure(error)
+        if "--json" in argv:
+            print(
+                json.dumps({"schema_version": SCHEMA_VERSION, "ok": False, "error": failure.error}, ensure_ascii=False)
+            )
+        else:
+            print(failure, file=sys.stderr)
+        return failure.exit_code
+
+
+def entrypoint() -> None:
+    raise SystemExit(main(sys.argv[1:]))

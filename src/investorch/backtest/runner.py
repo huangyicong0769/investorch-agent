@@ -8,7 +8,7 @@ from threading import Lock
 from rqalpha import run_file
 from rqalpha.utils.exception import CustomException, is_user_exc
 
-from investorch.config import AppConfig
+from investorch.config import CoreConfig
 from investorch.config_schema import BacktestRuntimeConfig
 
 from .bundle import validate_rqalpha_bundle
@@ -22,7 +22,7 @@ _COVERED_DATASETS = ("daily_bars", "adj_factors")
 _RQALPHA_LOCK = Lock()
 
 
-def _strategy_failure(error: CustomException, config: AppConfig) -> BacktestStrategyError | None:
+def _strategy_failure(error: CustomException, config: CoreConfig) -> BacktestStrategyError | None:
     cause = error.error.exc_val
     if not is_user_exc(cause):
         return None
@@ -155,7 +155,7 @@ def _build_rqalpha_config(
 
 
 def run_backtest(
-    config: AppConfig,
+    config: CoreConfig,
     strategy_file: Path,
     start_date: date,
     end_date: date,
