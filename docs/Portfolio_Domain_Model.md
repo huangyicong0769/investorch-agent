@@ -2,7 +2,7 @@
 
 ## Scope and truth
 
-A Portfolio is the user's actual logical investment state. It is independent of Sessions, Agent Memory, Broker accounts, target allocations, and backtest results. InvestOrch 0.2.0 remains a single-investor application; user preferences and soft constraints remain in durable Agent Memory rather than a structured user or ownership model.
+A Portfolio is the user's actual logical investment state. It is independent of Sessions, Agent Memory, Broker accounts, target allocations, and backtest results. The optional client stores preferences and conversation memory separately.
 
 The append-only Portfolio Ledger is authoritative history. Current Holdings and logical Cash are deterministic
 projections rebuilt from active Ledger entries. The domain layer is a pure domain layer and does not persist
@@ -77,11 +77,8 @@ errors.
 
 `VOID` means the previous record was wrong. `ADJUSTMENT` means the previous record was correct and a newly recognized real-world state must now be asserted. An event representable as a trade, transfer, cash flow, or income is not an adjustment.
 
-## Domain scope boundary
+## Related interfaces
 
-The domain layer does not introduce Portfolio persistence or `portfolio.db`; repositories or application use
-cases; Agent Tools or approval integration; Web/TUI UI; Broker/QMT connectivity, order execution, allocation
-workflows, or reconciliation; FX or multi-currency cost accounting; strategy execution, signals, targets, or
-rebalancing; market data, valuation, P&L, NAV, performance, benchmark, or risk analysis; tax lots or
-double-entry accounting; generic event, investment-data, instrument-registry, or Broker frameworks; or
-multi-user authentication and RBAC.
+Read [application operations](Portfolio_Application_Operations.md) for validation and paired writes,
+[persistence](Portfolio_Persistence.md) for SQLite and migration rules, and the [Python API](API.md) for examples.
+Broker identities provide attribution. Portfolio records never send orders.

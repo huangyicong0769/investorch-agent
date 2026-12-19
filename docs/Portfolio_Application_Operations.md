@@ -2,15 +2,10 @@
 
 ## Purpose and layering
 
-The application layer provides the asynchronous business/use-case API for Portfolio reads and mutations. Agent
-and UI adapters call `PortfolioOperations`, which validates application preconditions, constructs complete
-Ledger entries, and delegates storage to the persistence layer. The domain layer remains the authority for
-economic validation and projection; the persistence layer remains the authority for SQLite transactions,
-append-only history, and materialized projections.
-
-The application layer exposes explicit commands for Portfolio lifecycle, initialization, trades, cash flows,
-income, adjustments, corrections, and internal transfers. It does not expose generic Ledger append or payload
-commands.
+Use [open_core](API.md) to obtain the asynchronous `core.portfolios` service.
+The CLI and optional host use this service through shared request adapters. The service validates
+preconditions and constructs ledger entries. Domain functions validate and project economic facts.
+Storage owns SQLite transactions and the materialized projections.
 
 ## Portfolio lifecycle
 
@@ -69,10 +64,12 @@ counts as nonzero. Transfer endpoints resolve independently and commit atomicall
 target's location for both VOID and replacement, without ordinary location inference. Retry preserves the original
 command time even if a competing write changed the account location.
 
-## Scope boundary
+## Coordination between callers
 
-The application layer does not add Agent Tools, approvals or permissions, ApplicationHost wiring, Web/TUI
-APIs, Broker/QMT connectivity, allocation workflows or reconciliation, external-reference idempotency, target
-state, strategy execution, market data, valuation, NAV or performance persistence, tax lots, FX accounting,
-Ledger editing or deletion, hard Portfolio deletion, or a generic service, repository, command bus, or
-unit-of-work framework.
+Each service instance holds its own asynchronous mutation lock. The SQLite transaction covers one
+ledger operation and its projections. Keep independent writers sequential when archiving,
+renaming and recording entries. A check made in one process may become stale before a later write.
+If a receipt is missing, compare the ledger before considering another submission.
+
+The CLI and Agent adapters reject one-sided transfer corrections. The retained low-level Python
+interfaces require callers to preserve the pair.
