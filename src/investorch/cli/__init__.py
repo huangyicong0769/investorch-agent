@@ -87,7 +87,7 @@ def _parser() -> Parser:
     )
     targets.add_parser("sessions", help="Moved to investorch-agent")
     commands.add_parser("web", help="Moved to investorch-agent").add_argument("--port")
-    commands.add_parser("data", help="Forward arguments to the optional CNEquity CLI (third-party output)")
+    commands.add_parser("data", help="Forward arguments unchanged to CNEquity. Place --root before data.")
     return parser
 
 
@@ -163,12 +163,12 @@ def _commands(args) -> dict:
     raise CliError("USAGE", "Choose a command. Run investorch --help.")
 
 
-def _data(argv):
+def _data(argv, root):
     if importlib.util.find_spec("cnequity") is None:
         raise CliError(
             "CNEQUITY_MISSING", "The optional cnequity package is required for investorch data.", exit_code=3
         )
-    config = api.open_core().config
+    config = api.open_core(root=root).config
     return subprocess.run([sys.executable, "-m", "cnequity", *argv], cwd=config.root, check=False).returncode
 
 
@@ -181,22 +181,44 @@ def _render(data):
     return str(data)
 
 
+def _command_index(argv: list[str], start: int = 0) -> int:
+    """Locate the command without consuming any third-party options after data."""
+    index = start
+    while index < len(argv):
+        if argv[index] == "--root":
+            index += 2
+        elif argv[index].startswith("--root=") or argv[index] == "--json":
+            index += 1
+        else:
+            break
+    return index
+
+
 def _run(argv: list[str]) -> int:
     parser = _parser()
     if not argv:
         parser.print_help()
         return 0
-    if argv[0] == "data":
-        return _data(argv[1:])
-    if argv[0] in {"--plain", "--update", "web"} or argv[:2] == ["migrate", "sessions"]:
-        replacement = "migrate sessions" if argv[0] == "migrate" else argv[0]
-        if argv[0] == "web":
+    index = _command_index(argv)
+    command = argv[index] if index < len(argv) else None
+    end = index + 1 if command == "data" else len(argv)
+    if sum(value == "--root" or value.startswith("--root=") for value in argv[:end]) > 1:
+        raise CliError("USAGE", "Provide --root only once to identify one instance.")
+    if command == "data":
+        args = parser.parse_args(argv[:end])
+        return _data(argv[end:], args.root)
+    second = _command_index(argv, index + 1)
+    if command in {"--plain", "--update", "web"} or (
+        command == "migrate" and argv[second : second + 1] == ["sessions"]
+    ):
+        replacement = "migrate sessions" if command == "migrate" else command
+        if command == "web":
             replacement += " --port 8000"
         raise CliError(
             "MOVED_TO_HARNESS", f"This client moved to investorch-harness. Use investorch-agent {replacement}."
         )
-    if argv[0] == "--version":
-        argv = ["version", *argv[1:]]
+    if command == "--version":
+        argv = [*argv[:index], "version", *argv[index + 1 :]]
     args = parser.parse_args(argv)
     if args.command == "migrate" and args.action == "portfolio":
         return _migrate_portfolio(args)
@@ -266,4 +288,9 @@ def main(argv: list[str]) -> int:
 
 
 def entrypoint() -> None:
+    # A successful write must not become an apparent failure just because
+    # the process inherited an ASCII or legacy locale from its host.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="strict" if stream is not sys.stderr else "backslashreplace")
     raise SystemExit(main(sys.argv[1:]))

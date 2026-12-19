@@ -23,6 +23,8 @@ def run_cli(tmp_path, *arguments, stdin=None):
     "args,redirect",
     [
         (["--plain"], "investorch-agent --plain"),
+        (["--json", "web"], "investorch-agent web"),
+        (["--root", "/example", "migrate", "sessions"], "investorch-agent migrate sessions"),
         (["--update"], "investorch-agent --update"),
         (["web", "--port", "1234"], "investorch-agent web --port"),
         (["migrate", "sessions", "--dry-run"], "investorch-agent migrate sessions"),
@@ -121,3 +123,40 @@ def test_sensitive_config_option_requires_the_full_client(tmp_path):
     assert result.returncode == 2
     assert "investorch-agent backup create --include-sensitive-config" in json.loads(result.stdout)["error"]["message"]
     assert not output.exists()
+
+
+def test_locale_cannot_turn_a_committed_write_into_an_encoding_error(tmp_path, monkeypatch):
+    from investorch.api import init_core
+
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    root = tmp_path / "组合"
+    init_core(root=root)
+    created = run_cli(
+        tmp_path, "--root", str(root), "--json", "portfolio", "create", "--name", "测试", "--base-currency", "CNY"
+    )
+    assert created.returncode == 0 and json.loads(created.stdout)["data"]["portfolio"]["name"] == "测试"
+    listed = run_cli(tmp_path, "portfolio", "list", "--root", str(root), "--json")
+    rows = json.loads(listed.stdout)["data"]["portfolios"]
+    assert [(row["portfolio_id"], row["name"]) for row in rows] == [
+        (json.loads(created.stdout)["data"]["portfolio"]["portfolio_id"], "测试")
+    ]
+    repeated = run_cli(tmp_path, "--root", str(root), "init", "--root", str(tmp_path / "other"), "--json")
+    assert repeated.returncode == 2 and not (tmp_path / "other").exists()
+
+
+def test_data_uses_child_cwd_and_forwards_all_provider_flags(tmp_path, monkeypatch):
+    from investorch.api import init_core
+
+    root = tmp_path / "app"
+    init_core(root=root)
+    provider = tmp_path / "cnequity"
+    provider.mkdir()
+    (provider / "__init__.py").touch()
+    (provider / "__main__.py").write_text(
+        "import json,os,sys\nprint(json.dumps([os.getcwd(),sys.argv[1:]]))\nraise SystemExit(7)\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    options = ["list", "--root", "provider-argument", "--json"]
+    result = run_cli(tmp_path, "--root", str(root), "data", *options)
+    assert result.returncode == 7 and json.loads(result.stdout) == [str(root), options]
+    assert not (tmp_path / "home/.investorch").exists()
