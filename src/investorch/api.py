@@ -29,8 +29,11 @@ from investorch.config_schema import (
     PortfolioToolsConfig,
     resolve_under_root,
 )
+from investorch.maintenance.archive import restore_backup, verify_backup
+from investorch.maintenance.backup import HostBackup, create_backup
 from investorch.maintenance.diagnostics import doctor_checks, doctor_exit_code
 from investorch.maintenance.instance import initialize_instance, migrate_instance, open_instance
+from investorch.maintenance.scope import BackupError, reserve_workspace_path
 from investorch.portfolio import (
     LATEST_SCHEMA_VERSION,
     Broker,
@@ -136,6 +139,7 @@ __all__ = [
     "BacktestOverrides",
     "BacktestRuntimeConfig",
     "BacktestStrategyError",
+    "BackupError",
     "Broker",
     "BrokerAccount",
     "CNEquityConfig",
@@ -149,6 +153,7 @@ __all__ = [
     "CoreSettings",
     "CurrencyMismatchError",
     "HoldingState",
+    "HostBackup",
     "Income",
     "InstanceError",
     "InstrumentId",
@@ -197,6 +202,7 @@ __all__ = [
     "UnsupportedPortfolioSchemaError",
     "Void",
     "append_ledger_operation",
+    "create_backup",
     "create_broker",
     "create_broker_account",
     "create_portfolio",
@@ -220,11 +226,14 @@ __all__ = [
     "project_portfolio",
     "project_portfolio_with_attribution",
     "rebuild_portfolio_projection",
+    "reserve_workspace_path",
     "resolve_under_root",
+    "restore_backup",
     "serialize_ledger_entry",
     "serialize_portfolio",
     "serialize_portfolio_state",
     "serialize_portfolio_summary",
     "unwrap_backtest_error",
     "update_portfolio_metadata",
+    "verify_backup",
 ]

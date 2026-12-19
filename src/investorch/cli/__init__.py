@@ -14,12 +14,12 @@ from importlib.metadata import version
 from pathlib import Path
 
 from investorch import api
-from investorch.cli import backtest, portfolio
+from investorch.cli import backtest, backup, portfolio
 from investorch.cli.common import CliError, decode_json
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
 
 SCHEMA_VERSION = 1
-CAPABILITIES = ["portfolio", "backtest", "config", "migrate", "doctor"]
+CAPABILITIES = ["portfolio", "backtest", "config", "migrate", "doctor", "backup"]
 
 
 class Parser(argparse.ArgumentParser):
@@ -58,6 +58,7 @@ def _parser() -> Parser:
     )
     portfolio.add_commands(commands)
     backtest.add_commands(commands)
+    backup.add_commands(commands)
     settings = commands.add_parser("config", help="Inspect or change business defaults")
     actions = settings.add_subparsers(dest="action", required=True)
     actions.add_parser("schema", help="Show types, constraints and defaults")
@@ -199,6 +200,8 @@ def _run(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.command == "migrate" and args.action == "portfolio":
         return _migrate_portfolio(args)
+    if args.command == "backup":
+        return backup.execute(args)
     if args.command in ("doctor", "upgrade"):
         checks = api.doctor_checks(root=args.root, upgrade=args.command == "upgrade")
         code = api.doctor_exit_code(checks)

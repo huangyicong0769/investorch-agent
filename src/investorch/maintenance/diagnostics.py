@@ -9,7 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from investorch.config import ConfigError, CoreConfig, resolve_root
-from investorch.maintenance.instance import uses_wal
+from investorch.maintenance.database import uses_wal
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioStorageError
 from investorch.portfolio.migration import migrate_portfolio
 

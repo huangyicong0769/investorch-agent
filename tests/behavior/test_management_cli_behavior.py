@@ -93,3 +93,31 @@ def test_doctor_invalid_configuration_reports_error_without_secret_values(tmp_pa
     assert result.returncode == 2 and json.loads(result.stdout)["exit_code"] == 2
     assert "secret-sentinel" not in result.stdout + result.stderr
     assert file.read_bytes() == original and list(root.iterdir()) == [file]
+
+
+def test_backup_cli_creates_and_verifies_without_touching_default_home(tmp_path):
+    from investorch.api import init_core
+
+    root = tmp_path / "source"
+    init_core(root=root)
+    output = tmp_path / "backup.zip"
+    created = run_cli(tmp_path, "backup", "create", "--root", str(root), "--output", str(output))
+    assert created.returncode == 0, created.stderr
+    assert "investorch-agent backup create" in created.stderr
+    assert json.loads(created.stdout)["path"] == str(output)
+    verified = run_cli(tmp_path, "backup", "verify", str(output))
+    assert verified.returncode == 0, verified.stderr
+    assert json.loads(verified.stdout)["verified"] is True
+    destination = tmp_path / "separate"
+    restored = run_cli(tmp_path, "backup", "restore", str(output), "--destination", str(destination))
+    assert restored.returncode == 0 and json.loads(restored.stdout)["restored"]
+    assert (destination / "state/portfolio.db").is_file()
+    assert not (tmp_path / "home/.investorch").exists()
+
+
+def test_sensitive_config_option_requires_the_full_client(tmp_path):
+    output = tmp_path / "business.zip"
+    result = run_cli(tmp_path, "backup", "create", "--output", str(output), "--include-sensitive-config", "--json")
+    assert result.returncode == 2
+    assert "investorch-agent backup create --include-sensitive-config" in json.loads(result.stdout)["error"]["message"]
+    assert not output.exists()

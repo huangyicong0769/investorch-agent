@@ -21,6 +21,7 @@ from investorch.config import (
     resolve_root,
     write_private,
 )
+from investorch.maintenance.database import inspect_database, uses_wal
 from investorch.maintenance.lock import maintenance_lock
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, init_portfolio_storage
 from investorch.portfolio.schema import schema_version, validate_schema
@@ -94,8 +95,7 @@ def open_instance(root: str | Path | None = None) -> CoreConfig:
         raise InstanceError("Instance is not initialized. Run investorch init.")
     path = _require_files(config)
     # A read-only URI cannot turn a mistyped path into a second ledger.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        db.execute("BEGIN")
+    with inspect_database(path) as db:
         version = schema_version(db)
         if version != LATEST_SCHEMA_VERSION:
             raise InstanceError(f"Portfolio schema v{version} needs investorch migrate portfolio --dry-run.")
@@ -128,7 +128,7 @@ def initialize_instance(
             ):
                 raise ConfigError("Existing instance uses different paths. Initialization cannot move data.")
             db = _require_files(config)
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            with inspect_database(db) as conn:
                 previous = schema_version(conn)
                 if previous == 0:
                     raise PortfolioSchemaError("Existing empty database cannot be treated as a new instance.")
@@ -162,12 +162,6 @@ def initialize_instance(
                     config.portfolio_db.unlink()
                 raise
         return config
-
-
-def uses_wal(path: Path) -> bool:
-    with path.open("rb") as stream:
-        header = stream.read(20)
-    return header[18:20] == b"\x02\x02" or path.with_name(path.name + "-wal").exists()
 
 
 def _inventory(config: CoreConfig) -> dict:
