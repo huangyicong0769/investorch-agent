@@ -204,10 +204,11 @@ def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     workspace = native.config.workspace_dir
     strategy = workspace / "fixture.py"
     strategy.write_text(
-        "import sys, os\ndef init(context):\n"
+        "import ctypes, sys, os\ndef init(context):\n"
         "    print('strategy output')\n"
         "    sys.__stdout__.write('python stream')\n"
         "    os.write(1, b'file descriptor')\n"
+        "    if os.name == 'posix': ctypes.CDLL(None).printf(b'native output')\n"
         "    logger.warning('test warning ' * 16)\n",
         encoding="utf-8",
     )
@@ -224,6 +225,15 @@ def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     assert error["code"] == "BACKTEST_STRATEGY_ERROR"
     assert "fixture.py:3" in error["message"] and "/private/absolute" not in error["message"]
     assert native.backtests.show(error["details"]["run_id"])["diagnostics"]["status"] == "failed"
+    plain = subprocess.run(
+        [sys.executable, "-m", "investorch", "backtest", *_RUN, "--root", str(native.config.root)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert plain.returncode == 5
+    assert "do-not-echo" not in plain.stderr + plain.stdout
+    assert "run_id" in plain.stderr and "execution.log" in plain.stderr
 
 
 def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core):

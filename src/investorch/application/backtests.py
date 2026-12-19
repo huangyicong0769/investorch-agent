@@ -12,14 +12,12 @@ from datetime import UTC, date, datetime
 from enum import Enum
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from investorch.backtest.errors import BacktestDataError
 from investorch.backtest.parameters import BacktestOverrides, resolve_backtest_parameters
+from investorch.config import CoreConfig
 from investorch.filesystem import resolve_workspace_path
-
-if TYPE_CHECKING:
-    from investorch.config import CoreConfig
 
 _TABULAR_RESULTS = (
     "portfolio",
@@ -189,10 +187,10 @@ class BacktestOperations:
             raise BacktestDataError("Invalid saved backtest request")
         # Releases predating execution logging wrote only successful runs. A
         # missing log and diagnostic pair carries no evidence of warning counts.
-        diagnostics = _read_object(folder / "diagnostics.json") if "diagnostics" in artifacts else None
-        if (diagnostics is None) != ("execution_log" not in artifacts):
+        if ("diagnostics" in artifacts) != ("execution_log" in artifacts):
             raise BacktestDataError("Incomplete saved backtest diagnostics")
-        if diagnostics is not None and diagnostics.get("status") not in {"completed", "failed"}:
+        diagnostics = _read_object(folder / "diagnostics.json") if "diagnostics" in artifacts else None
+        if diagnostics is not None and diagnostics.get("status") not in ("completed", "failed"):
             raise BacktestDataError("Invalid saved backtest status")
         summary = _read_object(folder / "summary.json") if "summary" in artifacts else None
         if summary is None and (diagnostics is None or diagnostics["status"] != "failed"):
@@ -214,8 +212,8 @@ def _read_object(path: Path) -> dict[str, Any]:
         value = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
             raise ValueError
-        json.dumps(value, allow_nan=False)
-    except (OSError, ValueError) as error:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (OSError, ValueError, RecursionError) as error:
         raise BacktestDataError(f"Invalid saved backtest file {path.name}") from error
     return value
 

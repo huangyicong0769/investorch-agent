@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from typing import Any
 
 from pydantic import ValidationError
@@ -45,21 +45,34 @@ def add_commands(subparsers) -> None:
     show.add_argument("run_id", metavar="RUN_ID", help="ID returned by backtest run")
 
 
-@contextmanager
-def _isolate_output() -> Iterator[None]:
-    # Strategy code can bypass sys.stdout via fd 1. RQAlpha's console
-    # traceback can also dump frame locals. Keep only the structured,
-    # bounded diagnostics and the normal execution log in JSON mode.
+def _flush_stdout() -> None:
     sys.stdout.flush()
-    with open(os.devnull, "w", encoding="utf-8") as sink:
+    if os.name == "posix":
+        # A native dependency's buffered printf can otherwise appear after
+        # the JSON document when the C runtime flushes at process exit.
+        import ctypes
+
+        ctypes.CDLL(None).fflush(None)
+
+
+@contextmanager
+def _isolate_output(*, json_mode: bool) -> Iterator[None]:
+    # RQAlpha's default stderr traceback prints strategy frame locals. Both
+    # CLI formats use the bounded diagnostics and native execution log.
+    with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
+        if not json_mode:
+            yield
+            return
+        # Strategy code can also bypass Python streams and write to fd 1.
+        _flush_stdout()
         original = os.dup(1)
         try:
             os.dup2(sink.fileno(), 1)
-            with redirect_stdout(sink), redirect_stderr(sink):
+            with redirect_stdout(sink):
                 yield
         finally:
             try:
-                sys.stdout.flush()
+                _flush_stdout()
             finally:
                 os.dup2(original, 1)
                 os.close(original)
@@ -67,7 +80,7 @@ def _isolate_output() -> Iterator[None]:
 
 def execute(args: argparse.Namespace, core) -> dict[str, Any]:
     action = args.backtest_action
-    with _isolate_output() if args.json else nullcontext():
+    with _isolate_output(json_mode=args.json):
         try:
             if action == "inspect":
                 return core.backtests.inspect(args.symbols)
