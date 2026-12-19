@@ -121,3 +121,38 @@ async def test_old_service_cannot_be_redirected_to_another_database(tmp_path):
     with pytest.raises(PortfolioSchemaError):
         await a.portfolios.list()
     assert not await b.portfolios.list()
+
+
+def test_configuration_only_mode_never_falls_through_to_existing_storage(tmp_path):
+    root = tmp_path / "root"
+    init_core(root=root)
+    with pytest.raises(InstanceError, match="sole existing file"):
+        init_core(root=root, from_config_only=True)
+    assert init_core(root=root).config.portfolio_db.is_file()
+
+
+def test_interrupted_publication_cleans_only_owned_empty_directories(tmp_path, monkeypatch):
+    from investorch.maintenance import instance
+
+    root = tmp_path / "root"
+
+    def fail(*args):
+        raise OSError("cannot publish")
+
+    monkeypatch.setattr(instance, "write_private", fail)
+    settings = dict(root=root, workspace="common/work", state="common/data")
+    with pytest.raises(OSError, match="cannot publish"):
+        init_core(**settings)
+    assert not list(root.iterdir())
+
+    def concurrent(*args):
+        (root / "common/work/notes.md").write_text("user")
+        raise OSError("forced failure")
+
+    monkeypatch.setattr(instance, "write_private", concurrent)
+    with pytest.raises(OSError, match="forced"):
+        init_core(**settings)
+    assert (root / "common/work/notes.md").read_text() == "user"
+    assert not (root / "common/data").exists()
+    with pytest.raises(InstanceError):
+        init_core(**settings)

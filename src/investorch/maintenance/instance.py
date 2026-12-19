@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 import tomlkit
@@ -121,6 +121,9 @@ def initialize_instance(
         )
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with maintenance_lock(root):
+        contents = {p.name for p in root.iterdir()}
+        if from_config_only and contents != {LEGACY_CONFIG}:
+            raise InstanceError("Use --from-config-only only when the sole existing file is investorch.toml.")
         if read_bytes(root / FILENAME) is not None:
             config = CoreConfig.load(root)
             if (workspace is not None and workspace != config["paths.workspace"]) or (
@@ -135,11 +138,9 @@ def initialize_instance(
             if previous != LATEST_SCHEMA_VERSION:
                 init_portfolio_storage(db)
             return open_instance(root)
-        contents = {p.name for p in root.iterdir()}
+        legacy = read_bytes(root / LEGACY_CONFIG) if from_config_only else None
         if from_config_only:
-            if contents != {LEGACY_CONFIG}:
-                raise InstanceError("Use --from-config-only only when the sole existing file is investorch.toml.")
-            config = _legacy_projection(root, read_bytes(root / LEGACY_CONFIG), workspace, state)
+            config = _legacy_projection(root, legacy, workspace, state)
         elif contents:
             raise InstanceError(
                 "Root is not empty. Check investorch migrate instance --dry-run. No database was created."
@@ -152,16 +153,39 @@ def initialize_instance(
             init_portfolio_storage(prepared)
             with closing(sqlite3.connect(prepared.as_uri() + "?mode=ro", uri=True)) as conn:
                 validate_schema(conn, LATEST_SCHEMA_VERSION)
-            config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            config.workspace_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.link(prepared, config.portfolio_db)
-            try:
-                write_private(config.root_config_path, config._source)
-            except BaseException:
-                if config.portfolio_db.samefile(prepared):
-                    config.portfolio_db.unlink()
-                raise
+            _publish_new(config, prepared, legacy)
         return config
+
+
+def _publish_new(config: CoreConfig, prepared: Path, legacy: bytes | None) -> None:
+    """Roll back only our own empty directories if publication is interrupted."""
+    created = {}
+    target = config.portfolio_db
+    linked = False
+    try:
+        for leaf in (config.state_dir, config.workspace_dir):
+            directory = config.root
+            for part in leaf.relative_to(config.root).parts:
+                directory /= part
+                if directory in created:
+                    continue
+                directory.mkdir(mode=0o700)
+                created[directory] = directory.stat()
+        if read_bytes(config.root / LEGACY_CONFIG) != legacy:
+            raise ConfigError("Legacy configuration changed during initialization.")
+        os.link(prepared, target)
+        linked = True
+        write_private(config.root_config_path, config._source)
+    except BaseException:
+        if linked:
+            with suppress(OSError):
+                if target.samefile(prepared):
+                    target.unlink()
+        for path, original in reversed(created.items()):
+            with suppress(OSError):
+                if os.path.samestat(original, path.lstat()):
+                    path.rmdir()
+        raise
 
 
 def _inventory(config: CoreConfig) -> dict:
