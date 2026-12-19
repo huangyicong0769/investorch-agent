@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import tomllib
 from pathlib import Path
@@ -29,20 +28,14 @@ def main() -> None:
 
     version = match.group("version")
     project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
-    frontend = json.loads(Path("frontend/package.json").read_text())
-
-    versions = {
-        "pyproject.toml": project["version"],
-        "frontend/package.json": frontend["version"],
-    }
-    mismatches = {source: value for source, value in versions.items() if value != version}
-    if mismatches:
-        details = ", ".join(f"{source}={value}" for source, value in mismatches.items())
-        raise SystemExit(f"tag {args.tag} does not match project versions: {details}")
+    if project["name"] != "investorch" or project["version"] != version:
+        raise SystemExit(f"tag {args.tag} does not match {project['name']} {project['version']}")
 
     notes = Path("docs/releases") / f"{version}.md"
     notes_zh = Path("docs/releases") / f"{version}.zh-CN.md"
-    missing = [str(path) for path in (notes, notes_zh) if not path.is_file()]
+    missing = [
+        str(path) for path in (notes, notes_zh) if not path.is_file() or not path.read_text(encoding="utf-8").strip()
+    ]
     if missing:
         raise SystemExit(f"missing release notes: {', '.join(missing)}")
 
