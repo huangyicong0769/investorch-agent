@@ -72,6 +72,8 @@ Read `RUN_ID` from the run response. `inspect` without symbols reports aggregate
 Compare the parameters Core sent in `runtime` with [RQAlpha's initialized settings](Configuration.md#checking-the-engine)
 in `engine_runtime`. Check `engine_runtime.stock_cost.min_commission` for the stock fee model's minimum.
 An unavailable observation is null. A failed run can include the engine's reason, run ID and artifact paths.
+If RQAlpha cannot parse its YAML configuration, the error reports the location when available and omits
+the configuration text. Inspect the local configuration before resubmitting the run.
 
 ## Output and recovery
 

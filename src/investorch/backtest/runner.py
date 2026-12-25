@@ -7,6 +7,7 @@ from threading import Lock
 
 from rqalpha import run_file
 from rqalpha.utils.exception import CustomException, is_user_exc
+from yaml import YAMLError
 
 from investorch.config import CoreConfig
 from investorch.config_schema import BacktestRuntimeConfig
@@ -20,6 +21,18 @@ _COVERED_DATASETS = ("daily_bars", "adj_factors")
 # RQAlpha owns process-global Environment and function caches. run_file includes
 # config loading, analyser teardown/result construction, and final cleanup.
 _RQALPHA_LOCK = Lock()
+
+
+def _engine_message(cause: Exception, secrets: list[str]) -> str:
+    kind = type(cause).__name__
+    if isinstance(cause, YAMLError):
+        # The YAML exception text includes the input line, potentially with credentials.
+        mark = getattr(cause, "problem_mark", None)
+        location = "" if mark is None else f" at line {mark.line + 1}, column {mark.column + 1}"
+        return f"{kind}: invalid RQAlpha YAML configuration{location}."
+    if isinstance(cause, CustomException):
+        return "RQAlpha failed without a readable cause."
+    return safe_message(f"{kind}: {cause}", secrets)
 
 
 def _strategy_failure(error: CustomException, config: CoreConfig) -> BacktestStrategyError | None:
@@ -192,7 +205,7 @@ def run_backtest(
                     on_engine_init,
                 ),
             )
-        except (CustomException, ValueError, RuntimeError) as error:
+        except Exception as error:
             # Config parsing can fail before RQAlpha starts wrapping exceptions.
             cause = unwrap_backtest_error(error)
             if isinstance(error, CustomException):
@@ -201,7 +214,5 @@ def run_backtest(
                 strategy_failure = _strategy_failure(error, config)
                 if strategy_failure is not None:
                     raise strategy_failure from error
-            if not isinstance(cause, CustomException):
-                message = safe_message(f"{type(cause).__name__}: {cause}", config.secret_values())
-                error.add_note(ENGINE_CAUSE + message)
+            error.add_note(ENGINE_CAUSE + _engine_message(cause, config.secret_values()))
             raise

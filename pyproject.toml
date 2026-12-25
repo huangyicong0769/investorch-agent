@@ -24,6 +24,7 @@ dependencies = [
     "logbook>=1.10.1,<2",
     "numpy>=2.5.4,<3",
     "pydantic>=2.14.1,<3",
+    "pyyaml>=6.0.3,<7",
     "rqalpha==6.4.2",
     "tomlkit>=0.15.2,<0.16",
 ]

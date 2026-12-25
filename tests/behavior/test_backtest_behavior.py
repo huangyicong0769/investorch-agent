@@ -300,16 +300,19 @@ def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core
 
 
 @pytest.mark.parametrize(
-    ("position", "expected"),
-    [("600000.XSHG", "order_book_id:quantity"), ("600000.XSHG:/private/do-not-echo", "<path>")],
+    ("settings", "kind", "expected"),
+    [
+        ("init_positions: 600000.XSHG", "RuntimeError", "order_book_id:quantity"),
+        ("init_positions: 600000.XSHG:/private/do-not-echo", "RuntimeError", "<path>"),
+        ("accounts:\n    future: [1000]", "TypeError", "list"),
+        ("items: [do-not-echo}", "ParserError", "line 3, column"),
+    ],
 )
-def test_cli_reports_early_rqalpha_configuration_errors_with_artifacts(native, position, expected):
-    Path(".rqalpha/config.yml").write_text(
-        f"base:\n  rqdatac_uri: disabled\n  init_positions: {position}\n", encoding="utf-8"
-    )
+def test_cli_reports_early_rqalpha_configuration_errors_with_artifacts(native, settings, kind, expected):
+    Path(".rqalpha/config.yml").write_text(f"base:\n  rqdatac_uri: disabled\n  {settings}\n", encoding="utf-8")
     error = _cli(native, *_RUN, status=5)
     assert error["code"] == "BACKTEST_FAILED"
-    assert "RuntimeError" in error["message"] and expected in error["message"]
+    assert kind in error["message"] and expected in error["message"]
     saved = native.backtests.show(error["details"]["run_id"])
     assert saved["diagnostics"]["status"] == "failed"
     assert saved["engine_runtime"] is None
