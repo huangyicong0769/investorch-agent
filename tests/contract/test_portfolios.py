@@ -5,10 +5,49 @@ import sqlite3
 import threading
 from datetime import UTC, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from investorch import api as io
+
+
+async def test_fall_back_hour_uses_the_same_economic_order_before_and_after_reload(tmp_path):
+    core = io.init_core(root=tmp_path)
+    portfolio = await core.portfolios.create(name="DST", base_currency="CNY")
+    db = core.config.portfolio_db
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 50, tzinfo=zone, fold=0)
+    second = datetime(2026, 11, 1, 1, 10, tzinfo=zone, fold=1)
+    entries = [
+        io.LedgerEntry(
+            "set",
+            "opening",
+            portfolio.id,
+            1,
+            io.LedgerEntryType.ADJUSTMENT,
+            first,
+            second,
+            "fixture",
+            io.CashAdjustment("CNY", Decimal(100), "statement"),
+        ),
+        io.LedgerEntry(
+            "in",
+            "opening",
+            portfolio.id,
+            2,
+            io.LedgerEntryType.CASH_FLOW,
+            second,
+            second,
+            "fixture",
+            io.CashFlow("CNY", Decimal(5)),
+        ),
+    ]
+    committed = io.append_ledger_operation(db, entries)[portfolio.id]
+    rebuilt = io.rebuild_portfolio_projection(db, portfolio.id)
+    assert committed.cash == rebuilt.cash == {"CNY": Decimal(105)}
+    ledger = io.list_ledger_entries(db, portfolio.id)
+    assert [e.effective_at.isoformat() for e in ledger] == [first.isoformat(), second.isoformat()]
 
 
 @pytest.mark.parametrize("operation", ["rename", "cash"])

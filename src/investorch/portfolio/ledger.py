@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from investorch.portfolio.domain import (
@@ -30,6 +31,12 @@ from investorch.portfolio.domain import (
 )
 
 
+def _economic_key(entry: LedgerEntry) -> tuple[datetime, int]:
+    # Comparing datetimes with the same ZoneInfo ignores fold during a repeated hour.
+    when = entry.effective_at
+    return (when if when.utcoffset() is None else when.astimezone(UTC), entry.sequence)
+
+
 def project_portfolio(portfolio: Portfolio, entries: Iterable[LedgerEntry]) -> PortfolioState:
     """Return aggregate state, preserving legacy unallocated accounting."""
     return project_portfolio_with_attribution(portfolio, entries).aggregate
@@ -53,7 +60,7 @@ def project_portfolio_with_attribution(
             for entry in ledger
             if entry.entry_id not in voided_entry_ids and entry.entry_type is not LedgerEntryType.VOID
         ),
-        key=lambda entry: (entry.effective_at, entry.sequence),
+        key=_economic_key,
     )
 
     slices: dict[str | None, tuple[dict, dict[str, Decimal]]] = {}

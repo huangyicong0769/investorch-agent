@@ -39,7 +39,7 @@ Each immutable Ledger entry records its entry id, operation id, Portfolio id, po
 type, economic `effective_at`, InvestOrch `recorded_at`, opaque source, optional external reference, optional
 BrokerAccount attribution, and typed payload. Entries from one logical operation may share an operation id.
 
-Append/audit order is `sequence`. Active economic entries replay by `effective_at ASC, sequence ASC`, so a backdated entry recomputes all later projections. A Ledger contains these entry types:
+Append/audit order is `sequence`. Active economic entries replay by the UTC instant of `effective_at`, then by `sequence` for ties. The Ledger retains the supplied offset. A backdated entry recomputes all later projections. A Ledger contains these entry types:
 
 - `OPENING_POSITION`: initial quantity and known or unknown total cost.
 - `OPENING_CASH`: initial logical cash.
