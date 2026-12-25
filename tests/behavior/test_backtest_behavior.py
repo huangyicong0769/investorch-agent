@@ -240,7 +240,11 @@ def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     error = _cli(native, *_RUN, status=5)
     assert error["code"] == "BACKTEST_STRATEGY_ERROR"
     assert "fixture.py:3" in error["message"] and "/private/absolute" not in error["message"]
-    assert native.backtests.show(error["details"]["run_id"])["diagnostics"]["status"] == "failed"
+    saved = native.backtests.show(error["details"]["run_id"])
+    assert saved["diagnostics"]["status"] == "failed"
+    assert saved["engine_runtime"]["observed_at"] == "POST_SYSTEM_INIT"
+    assert saved["engine_runtime"]["stock_cost"]["min_commission"] == 5
+    assert saved["artifacts"] == error["details"]["artifacts"]
     plain = subprocess.run(
         [sys.executable, "-m", "investorch", "backtest", *_RUN, "--root", str(native.config.root)],
         capture_output=True,

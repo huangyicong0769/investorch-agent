@@ -71,6 +71,8 @@ Compare `runtime` in the request with `engine_runtime.json` from the run. The la
 `POST_SYSTEM_INIT` event, dates, loaded modules and selected settings after module initialization.
 RQAlpha calls the `current_bar` mode `CURRENT_BAR_CLOSE`. The `stock_cost` and `etf_cost` fields come from
 the registered built-in fee models. An unrecognized or missing model yields null for that field.
+If the strategy fails after initialization, the observation remains available through `backtest show`.
+Failures before that event have no observation.
 
 An external `cn_stock_min_commission` setting can leave `config.stock_min_commission` at 5 while
 `stock_cost.min_commission` is 17. Review engine warnings and the transaction costs in `trades.csv`.

@@ -110,6 +110,16 @@ class BacktestOperations:
             secrets=config.secret_values(),
             preview_chars=config["backtest.max_log_preview_chars"],
         )
+        engine_runtime = None
+
+        def save_engine_runtime(observed: dict) -> None:
+            # RQAlpha discards module teardown results if the strategy fails.
+            nonlocal engine_runtime
+            engine_runtime = _normalize_json(observed)
+            path = result_dir / "engine_runtime.json"
+            _write_json(path, engine_runtime)
+            artifacts["engine_runtime"] = path.relative_to(workspace).as_posix()
+
         status = "failed"
         try:
             raw_result = run_rqalpha_backtest(
@@ -120,6 +130,7 @@ class BacktestOperations:
                 initial_cash=cash,
                 benchmark=benchmark,
                 runtime=runtime,
+                on_engine_init=save_engine_runtime,
                 execution_log=execution_log,
             )
             analyser = raw_result.get("sys_analyser")
@@ -134,11 +145,6 @@ class BacktestOperations:
             # RQAlpha's absolute strategy_file is presented relative to the Workspace.
             if "strategy_file" in summary:
                 summary["strategy_file"] = relative_strategy
-            engine_runtime = _normalize_json(raw_result.get("investorch_runtime"))
-            if engine_runtime is not None:
-                path = result_dir / "engine_runtime.json"
-                _write_json(path, engine_runtime)
-                artifacts["engine_runtime"] = path.relative_to(workspace).as_posix()
             artifacts.update(
                 _write_backtest_artifacts(
                     workspace=workspace, result_dir=result_dir, summary=summary, analyser=analyser

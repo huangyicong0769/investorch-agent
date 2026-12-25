@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
@@ -93,6 +94,7 @@ def _build_rqalpha_config(
     initial_cash: float,
     benchmark: str | None,
     use_cnequity: bool,
+    on_engine_init: Callable[[dict], None],
 ) -> dict:
     return {
         "extra": {"log_file": None},
@@ -108,7 +110,11 @@ def _build_rqalpha_config(
             "auto_update_bundle": False,
         },
         "mod": {
-            "investorch_runtime": {"enabled": True, "lib": "investorch.backtest.runtime_mod"},
+            "investorch_runtime": {
+                "enabled": True,
+                "lib": "investorch.backtest.runtime_mod",
+                "record": on_engine_init,
+            },
             "investorch_cnequity": {
                 "enabled": use_cnequity,
                 "lib": "investorch.backtest.rqalpha_mod",
@@ -157,6 +163,7 @@ def run_backtest(
     benchmark: str | None,
     runtime: BacktestRuntimeConfig | None = None,
     *,
+    on_engine_init: Callable[[dict], None],
     execution_log: NativeExecutionLog | None = None,
 ) -> dict:
     config = config.snapshot()
@@ -182,6 +189,7 @@ def run_backtest(
                     initial_cash,
                     benchmark,
                     use_cnequity,
+                    on_engine_init,
                 ),
             )
         except (CustomException, ValueError, RuntimeError) as error:

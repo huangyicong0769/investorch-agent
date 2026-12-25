@@ -72,26 +72,24 @@ def _etf_cost(decider):
 
 
 class RuntimeObserver(AbstractMod):
-    def __init__(self):
-        # RQAlpha tears down every loaded module even when an earlier one fails to start.
-        self.observed = None
-
     def start_up(self, env, mod_config):
         def observe(event):
-            self.observed = {
-                "observed_at": event.event_type.name,
-                "start_date": env.config.base.start_date,
-                "end_date": env.config.base.end_date,
-                "config": _settings(env.config),
-                "modules": {name: type(mod).__module__ for name, mod in env.mod_dict.items()},
-                "stock_cost": _stock_cost(_decider(env, INSTRUMENT_TYPE.CS)),
-                "etf_cost": _etf_cost(_decider(env, INSTRUMENT_TYPE.ETF)),
-            }
+            mod_config.record(
+                {
+                    "observed_at": event.event_type.name,
+                    "start_date": env.config.base.start_date,
+                    "end_date": env.config.base.end_date,
+                    "config": _settings(env.config),
+                    "modules": {name: type(mod).__module__ for name, mod in env.mod_dict.items()},
+                    "stock_cost": _stock_cost(_decider(env, INSTRUMENT_TYPE.CS)),
+                    "etf_cost": _etf_cost(_decider(env, INSTRUMENT_TYPE.ETF)),
+                }
+            )
 
         env.event_bus.add_listener(EVENT.POST_SYSTEM_INIT, observe)
 
     def tear_down(self, code, exception=None):
-        return self.observed
+        pass
 
 
 def load_mod() -> RuntimeObserver:
