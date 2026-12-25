@@ -51,6 +51,14 @@ with TemporaryDirectory() as directory:
 
 Use `get_portfolio_state_with_attribution(path, portfolio_id)` and the exported broker, account and projection helpers when exact account attribution is required. The low-level storage functions retained from 0.3.3 include `append_ledger_operation` and `rebuild_portfolio_projection`. They bypass application-level preconditions. Restrict them to controlled maintenance. In particular, preserve transfer pairs when reviewing corrections.
 
+### Position transfers
+
+Call `await ops.transfer_position(source_portfolio_id=a.id, destination_portfolio_id=b.id, instrument=stock, quantity=Decimal("100"), source="statement")`.
+The optional `effective_at` sets the economic time. As of 0.4.1, omit `transferred_cost` from Python and CLI
+requests. Core calculates it for both entries. The incoming entry's `payload.snapshot.components()` expands the
+saved quantities and costs by acquisition ID as exact fractions. An unknown cost is `None`. Position and transfer
+objects expose `exact_cost` for reconciliation. The ordinary state receipt shows decimal quantities and costs.
+
 ## Failures and maintenance
 
 Catch `ConfigError`, `InstanceError` and `PortfolioStorageError` around instance handling. Handle `PortfolioOperationError` and `PortfolioDomainError` for rejected operations. Use the specific exception classes in `investorch.api.__all__` when distinguishing an archived portfolio, missing row or sequence conflict. If a writer stops before returning, inspect the ledger before any retry.

@@ -113,7 +113,19 @@ def test_economic_receipts_match_the_ledger_after_correction_and_transfers(tmp_p
     )
     assert [e["entry_type"] for e in corrected["entries"]] == ["VOID", "ADJUSTMENT"]
     assert corrected["states"][first]["cash"] == {"CNY": "8999.81"}
-    write("transfer-position", second, **stock, quantity="50", transferred_cost="525")
+    for supplied in ("1", None):
+        rejected = invoke(
+            tmp_path,
+            "transfer-position",
+            first,
+            second,
+            "--input",
+            "-",
+            body=dict(**stock, quantity="50", transferred_cost=supplied),
+            status=2,
+        )
+        assert rejected["code"] == "INVALID_INPUT"
+    write("transfer-position", second, **stock, quantity="50")
     moved = write("transfer-cash", second, amount="18.73")
     assert moved["states"][first]["cash"] == {"CNY": "8981.08"}
     assert moved["states"][second]["cash"] == {"CNY": "18.73"}
@@ -143,6 +155,7 @@ def test_economic_receipts_match_the_ledger_after_correction_and_transfers(tmp_p
             page = invoke(tmp_path, "ledger", pid, "--limit", "3")
             assert page["has_older"] and page["total"] == count and page["returned"] == 3
             assert page["entries"] == entries[-3:]
+        assert history["entries"][-2]["payload"]["transferred_cost"] == "525"
         assert [e["payload"]["direction"] for e in history["entries"][-2:]] == ["OUT" if pid == first else "IN"] * 2
     assert not expected
 
@@ -171,7 +184,7 @@ async def test_python_and_cli_exchange_ids_operation_pairs_and_exact_costs(tmp_p
     assert state.holdings[api.InstrumentId("600000", "SH")].total_cost == Decimal("1025.00")
     for command, values in [
         ("transfer-cash", {"amount": "3.0012"}),
-        ("transfer-position", dict(code="600000", market="SH", quantity="100", transferred_cost="1025.00")),
+        ("transfer-position", dict(code="600000", market="SH", quantity="100")),
     ]:
         result = invoke(tmp_path, command, a.id, b.id, "--input", "-", body=values)
         for portfolio in (a, b):

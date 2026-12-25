@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from fractions import Fraction
 
-from investorch.portfolio.basis import Acquisition, Position, add_cost, decimal_value
+from investorch.portfolio.basis import Acquisition, Position, TransferSnapshot, add_cost, decimal_value
 from investorch.portfolio.domain import (
     CashAdjustment,
     CashFlow,
@@ -70,7 +70,7 @@ def project_portfolio_with_attribution(
 
 def _holding(instrument: InstrumentId, position: Position) -> HoldingState:
     basis = position.basis
-    if isinstance(basis, Acquisition) and position.quantity == basis.quantity:
+    if isinstance(basis, Acquisition) and position.quantity == basis.quantity and not isinstance(basis.cost, Fraction):
         return HoldingState(instrument, basis.quantity, basis.cost)
     return HoldingState.from_exact(instrument, decimal_value(position.quantity), position.cost)
 
@@ -131,7 +131,33 @@ class _Account:
         return removed
 
 
-def _replay(portfolio: Portfolio, entries: Iterable[LedgerEntry]) -> dict[str | None, _Account]:
+def position_transfer_payloads(
+    portfolio: Portfolio, entries: Iterable[LedgerEntry], outgoing: LedgerEntry
+) -> tuple[PositionTransfer, PositionTransfer]:
+    """Freeze the proportional basis immediately before this proposed source entry."""
+    intent = outgoing.payload
+    if not isinstance(intent, PositionTransfer) or intent.direction is not TransferDirection.OUT:
+        raise InvalidLedgerError("expected an outgoing position transfer")
+    accounts = _replay(portfolio, entries, before=_economic_key(outgoing))
+    account = accounts.get(outgoing.broker_account_id, _Account())
+    removed = account.remove(intent.instrument, intent.quantity)
+    cost = None if removed.cost is None else decimal_value(removed.cost)
+    return (
+        PositionTransfer(intent.instrument, TransferDirection.OUT, intent.quantity, cost, exact_cost=removed.cost),
+        PositionTransfer(
+            intent.instrument,
+            TransferDirection.IN,
+            intent.quantity,
+            cost,
+            exact_cost=removed.cost,
+            snapshot=TransferSnapshot.capture(removed),
+        ),
+    )
+
+
+def _replay(
+    portfolio: Portfolio, entries: Iterable[LedgerEntry], *, before: tuple[datetime, int] | None = None
+) -> dict[str | None, _Account]:
     ledger = tuple(entries)
     _validate_entry_types(ledger)
     voided_entry_ids = _resolve_voids(ledger)
@@ -147,6 +173,8 @@ def _replay(portfolio: Portfolio, entries: Iterable[LedgerEntry]) -> dict[str | 
 
     slices: dict[str | None, _Account] = {}
     for entry in active_entries:
+        if before is not None and _economic_key(entry) >= before:
+            break
         account = slices.setdefault(entry.broker_account_id, _Account())
         _apply_entry(portfolio, entry, account)
     return slices
@@ -223,9 +251,12 @@ def _apply_entry(portfolio: Portfolio, entry: LedgerEntry, account: _Account) ->
         )
     elif isinstance(payload, PositionTransfer):
         if payload.direction is TransferDirection.IN:
-            account.add(
-                payload.instrument, Position.acquire(entry.entry_id, payload.quantity, payload.transferred_cost)
+            incoming = (
+                payload.snapshot.position
+                if payload.snapshot is not None
+                else Position.acquire(entry.entry_id, payload.quantity, payload.exact_cost)
             )
+            account.add(payload.instrument, incoming)
         else:
             account.remove(payload.instrument, payload.quantity)
     elif isinstance(payload, CashTransfer):

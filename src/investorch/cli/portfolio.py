@@ -46,8 +46,8 @@ _INPUTS = {
     ),
     "transfer-position": (
         requests.transfer_portfolio_position,
-        "code market quantity transferred_cost",
-        "Transfer a position and its explicit cost between portfolios",
+        "code market quantity",
+        "Transfer a quantity and its proportional cost between portfolios",
     ),
     "transfer-cash": (
         requests.transfer_portfolio_cash,

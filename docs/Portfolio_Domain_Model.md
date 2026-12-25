@@ -50,22 +50,33 @@ Append/audit order is `sequence`. Active economic entries replay by the UTC inst
 - `ADJUSTMENT`: a newly recognized real-world resulting position or cash state.
 - `VOID`: an append-only declaration that an earlier entry was recorded incorrectly.
 
-A position transfer carries quantity and known or unknown transferred cost. Paired internal transfers can share an operation id and conserve known quantity and cost. A cash transfer analogously moves logical cash without becoming income or a trade.
+A position transfer records the same quantity and cost on both sides under one operation ID. A cash transfer
+moves logical cash without becoming income or a trade.
 
 ## Cost projection
 
-Each account location has an independent Holding projection; aggregate holdings sum these locations. A sale
-cannot consume another account's quantity or cost. Each Holding stores instrument, quantity, and `total_cost`;
-average cost is derived as `total_cost / quantity`. Cost uses moving weighted average:
+Each account location holds its own positions. A sale or transfer can only draw from that location. A buy adds
+one component with cost equal to the trade value plus commission, tax and other fees. Opening positions and
+incoming transfers also contribute components. An adjustment sets a fresh quantity and cost.
 
-- a buy adds quantity and gross purchase consideration plus acquisition-side commission, tax, and other fees to known total cost;
-- a sell removes quantity and its pre-sale average cost, while cash increases by sale proceeds net of commission, tax, and other fees;
-- sale price does not change the average cost of the remaining Holding;
-- a fully removed Holding disappears, allowing a later acquisition to start a fresh basis.
+A sale or transfer of `q` units from a holding of `Q` removes the fraction `q/Q` of **every** component's
+quantity and cost. The remaining components keep the same relative weights. A full exit clears the holding.
+A sale adds proceeds net of fees to cash. A position transfer leaves cash unchanged.
 
-Unknown historical cost is represented by `None`, never zero. A known-cost purchase added to an unknown-cost Holding remains unknown, as does a partial sale. A full exit removes that unknown basis; a later fresh known acquisition can establish known cost. A position adjustment may explicitly establish or correct the resulting total cost.
+For example, buy 500 shares at 10 and 300 at 12 with no fees. After selling 200 shares, the holding contains
+375 and 225 shares. Transferring 300 shares moves 187.5 and 112.5 shares of those original purchases, with
+costs of 1,875 and 1,350. The transfer quantity is 300 and its total cost is 3,225.
 
-All financial quantities use exact `Decimal` arithmetic. Domain interfaces reject accidental `float` inputs.
+The source always splits its current basis on replay. The destination replays its own incoming snapshot.
+An incoming record with just a quantity and total cost contributes one component. A correction in the source
+can change its remaining cost. It leaves the destination's history and basis unchanged. Both portfolios
+still enforce sufficient quantity.
+
+An unknown component cost makes the holding's cost and average unknown (`None`). Known components remain
+available in the snapshot, including explicit zeroes. Aggregation sums the exact balances of every account.
+Inputs use finite `Decimal` values. Replay uses `Fraction` for quantities, costs, fees and cash. Total and
+average cost are displayed independently from exact values. Terminating decimals stay exact. Repeating values
+round to 28 significant digits, with ties to even. The average is a derived display value.
 
 ## VOID and ADJUSTMENT
 

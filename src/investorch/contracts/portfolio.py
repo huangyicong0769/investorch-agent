@@ -505,18 +505,16 @@ async def transfer_portfolio_position(
     code: str,
     market: str,
     quantity: str,
-    transferred_cost: str | None,
-    effective_at: str | None = None,
     *,
+    effective_at: str | None = None,
     source: str = "agent",
 ) -> dict[str, Any]:
-    """Atomically transfer a position without inferring cost; returns paired entries and both states."""
+    """Move a quantity with its proportional cost, returning paired entries and both states."""
     result = await portfolios.transfer_position(
         source_portfolio_id=source_portfolio_id,
         destination_portfolio_id=destination_portfolio_id,
         instrument=_instrument(code, market),
         quantity=_parse_decimal(quantity, "quantity"),
-        transferred_cost=_parse_optional_decimal(transferred_cost, "transferred_cost"),
         effective_at=_parse_effective_at(effective_at),
         source=source,
         external_ref=None,

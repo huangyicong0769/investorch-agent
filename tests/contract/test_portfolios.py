@@ -152,11 +152,11 @@ async def test_async_portfolio_workflow(tmp_path):
     await operations.adjust_cash(first.id, resulting_amount=money("8.4321"), reason="survey", **source)
     pair = dict(source_portfolio_id=first.id, destination_portfolio_id=second.id, **source)
     with pytest.raises(io.InsufficientPositionError):
-        await operations.transfer_position(**pair, instrument=stock, quantity=money("21"), transferred_cost=None)
+        await operations.transfer_position(**pair, instrument=stock, quantity=money("21"))
     assert await operations.list_ledger(second.id) == []
     assert len(await operations.list_ledger(first.id)) == 10
     for result in [
-        await operations.transfer_position(**pair, instrument=stock, quantity=money("1"), transferred_cost=None),
+        await operations.transfer_position(**pair, instrument=stock, quantity=money("1")),
         await operations.transfer_cash(**pair, amount=money("1.1234")),
     ]:
         assert [x.portfolio_id for x in result.entries] == [first.id, second.id]

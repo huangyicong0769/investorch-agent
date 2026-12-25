@@ -44,6 +44,7 @@ from investorch.portfolio import (
     update_portfolio_metadata,
 )
 from investorch.portfolio.domain import LedgerPayload, PortfolioStateWithAttribution
+from investorch.portfolio.ledger import position_transfer_payloads
 from investorch.portfolio.schema import PortfolioConflictError
 
 logger = logging.getLogger(__name__)
@@ -488,7 +489,6 @@ class PortfolioOperations:
         destination_portfolio_id: str,
         instrument: InstrumentId,
         quantity: Decimal,
-        transferred_cost: Decimal | None,
         effective_at: datetime | None = None,
         source: str,
         external_ref: str | None = None,
@@ -497,18 +497,8 @@ class PortfolioOperations:
             source_portfolio_id=source_portfolio_id,
             destination_portfolio_id=destination_portfolio_id,
             payload_factory=lambda _source_portfolio, _destination: (
-                PositionTransfer(
-                    instrument,
-                    TransferDirection.OUT,
-                    quantity,
-                    transferred_cost,
-                ),
-                PositionTransfer(
-                    instrument,
-                    TransferDirection.IN,
-                    quantity,
-                    transferred_cost,
-                ),
+                PositionTransfer(instrument, TransferDirection.OUT, quantity, None),
+                PositionTransfer(instrument, TransferDirection.IN, quantity, None),
             ),
             effective_at=effective_at,
             source=source,
@@ -689,6 +679,13 @@ class PortfolioOperations:
                 drafts=resolved_drafts,
                 ledgers=ledgers,
             )
+            if isinstance(entries[0].payload, PositionTransfer):
+                outgoing, incoming = entries
+                source_id = outgoing.portfolio_id
+                debit, credit = await asyncio.to_thread(
+                    position_transfer_payloads, portfolios[source_id], ledgers[source_id], outgoing
+                )
+                entries = replace(outgoing, payload=debit), replace(incoming, payload=credit)
             try:
                 states = await _run_write(
                     append_ledger_operation,

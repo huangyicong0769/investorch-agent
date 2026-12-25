@@ -32,8 +32,10 @@ from investorch.portfolio.schema import (
     PortfolioSequenceConflictError,
 )
 from investorch.portfolio.serialization import (
+    deserialize_cost,
     deserialize_ledger_payload,
     deserialize_strategy_parameters,
+    serialize_cost,
     serialize_ledger_payload,
     serialize_strategy_parameters,
 )
@@ -188,29 +190,12 @@ def get_portfolio_state(db_path: str | Path, portfolio_id: str) -> PortfolioStat
         return _get_portfolio_state(connection, portfolio_id)
 
 
-def _stored_cost(holding: HoldingState) -> str | None:
-    cost = holding.exact_cost
-    if cost is None:
-        return None
-    if cost == holding.total_cost:
-        return str(holding.total_cost)
-    # Integer-to-Decimal conversion also works for denominators over 4,300 digits.
-    return f"{Decimal(cost.numerator)}/{Decimal(cost.denominator)}"
-
-
 def _read_holding(instrument: InstrumentId, row: sqlite3.Row) -> HoldingState:
     quantity = Decimal(row["quantity"])
-    text = row["total_cost"]
-    if text is None or "/" not in text:
-        return HoldingState(instrument, quantity, None if text is None else Decimal(text))
-    numerator, denominator = text.split("/")
-    if not numerator.isdecimal() or not denominator.isdecimal() or not Decimal(denominator):
-        raise ValueError("expected a non-negative cost with a positive denominator")
-    cost = Fraction(int(Decimal(numerator)), int(Decimal(denominator)))
-    holding = HoldingState.from_exact(instrument, quantity, cost)
-    if _stored_cost(holding) != text:
-        raise ValueError("non-canonical fractional cost")
-    return holding
+    cost = deserialize_cost(row["total_cost"])
+    if isinstance(cost, Fraction):
+        return HoldingState.from_exact(instrument, quantity, cost)
+    return HoldingState(instrument, quantity, cost)
 
 
 def _get_portfolio_state(connection: sqlite3.Connection, portfolio_id: str) -> PortfolioState:
@@ -371,7 +356,7 @@ def _replace_projection(connection: sqlite3.Connection, state: PortfolioState) -
                 instrument.code,
                 instrument.market,
                 str(holding.quantity),
-                _stored_cost(holding),
+                serialize_cost(holding.total_cost, holding.exact_cost),
             )
             for instrument, holding in sorted(state.holdings.items(), key=lambda item: (item[0].code, item[0].market))
         ],
@@ -548,7 +533,7 @@ def _replace_attributed_projection(connection: sqlite3.Connection, state: Portfo
                     instrument.code,
                     instrument.market,
                     str(holding.quantity),
-                    _stored_cost(holding),
+                    serialize_cost(holding.total_cost, holding.exact_cost),
                 )
                 for instrument, holding in account.holdings.items()
             ],

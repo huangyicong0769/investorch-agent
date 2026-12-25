@@ -39,7 +39,7 @@ Run `investorch portfolio` followed by one row below. Names can repeat. Resolve 
 | `adjust-cash ID --input FILE` | Supply `resulting_amount` and `reason`. |
 | `correct ID --input FILE` | Supply `target_entry_id`, `reason` and one `replacement` object. |
 | `transfer-cash FROM_ID TO_ID --input FILE` | Move `amount` between distinct active portfolios with the same currency. |
-| `transfer-position FROM_ID TO_ID --input FILE` | Move `code`, `market`, `quantity` and `transferred_cost`. The transferred cost can be null for unknown cost. |
+| `transfer-position FROM_ID TO_ID --input FILE` | Supply `code`, `market` and `quantity`. Core derives the proportional cost at the effective time. Both ledger entries report `transferred_cost`, which may be null. |
 
 Set a binding with both `--strategy-path filename.py` and `--strategy-params parameters.json`. The parameter file must contain one JSON object. Binding a path saves metadata without running code. Clearing a field and simultaneously assigning it is invalid.
 

@@ -12,7 +12,15 @@ An unversioned non-empty database and a database newer than the application are 
 
 Portfolio metadata, including an optional workspace-relative strategy binding, is stored relationally. Each Ledger
 entry has relational identity, ordering, timing, source, and external-reference columns plus one canonical JSON
-payload. Financial `Decimal` values are encoded as exact text and are never stored as SQLite `REAL` values.
+payload. Financial values use text. Terminating costs use decimal text, repeating costs use a reduced
+`numerator/denominator` with a positive denominator, and unknown costs use null. The same encoding serves
+both transfer records and both levels of holding projections. Validation sums exact account values.
+
+An incoming position snapshot stores a flat `components` array in the transfer payload. Each acquisition
+records the original entry ID, quantity and cost. Each join records two earlier array indices and the
+quantity taken from each at that join. The final row is scaled to the transferred quantity. This preserves
+the relative weights through proportional reductions. The reader validates local links, quantities and
+the resulting cost. It never needs the original entry or a second Portfolio to expand the snapshot.
 
 The append-only Ledger is authoritative. Holdings and logical Cash are relational materialized projections for
 ordinary reads, not independent truth. Each Ledger mutation fully replays every affected Portfolio through the
