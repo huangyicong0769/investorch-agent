@@ -11,7 +11,7 @@ from investorch.config import CoreConfig
 from investorch.config_schema import BacktestRuntimeConfig
 
 from .bundle import validate_rqalpha_bundle
-from .errors import BacktestDataError, BacktestStrategyError, safe_message
+from .errors import ENGINE_CAUSE, BacktestDataError, BacktestStrategyError, safe_message, unwrap_backtest_error
 from .execution_log import NativeExecutionLog
 from .parameters import resolve_backtest_parameters
 
@@ -184,11 +184,16 @@ def run_backtest(
                     use_cnequity,
                 ),
             )
-        except CustomException as error:
-            # RQAlpha wraps data-source failures raised during strategy execution.
-            if isinstance(error.error.exc_val, BacktestDataError):
-                raise error.error.exc_val from error
-            strategy_failure = _strategy_failure(error, config)
-            if strategy_failure is not None:
-                raise strategy_failure from error
+        except (CustomException, ValueError, RuntimeError) as error:
+            # Config parsing can fail before RQAlpha starts wrapping exceptions.
+            cause = unwrap_backtest_error(error)
+            if isinstance(error, CustomException):
+                if isinstance(cause, BacktestDataError):
+                    raise cause from error
+                strategy_failure = _strategy_failure(error, config)
+                if strategy_failure is not None:
+                    raise strategy_failure from error
+            if not isinstance(cause, CustomException):
+                message = safe_message(f"{type(cause).__name__}: {cause}", config.secret_values())
+                error.add_note(ENGINE_CAUSE + message)
             raise

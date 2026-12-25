@@ -295,6 +295,23 @@ def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core
     assert core.backtests.show(result["run_id"])["request"]["data_source"] == "cnequity_overlay"
 
 
+@pytest.mark.parametrize(
+    ("position", "expected"),
+    [("600000.XSHG", "order_book_id:quantity"), ("600000.XSHG:/private/do-not-echo", "<path>")],
+)
+def test_cli_reports_early_rqalpha_configuration_errors_with_artifacts(native, position, expected):
+    Path(".rqalpha/config.yml").write_text(
+        f"base:\n  rqdatac_uri: disabled\n  init_positions: {position}\n", encoding="utf-8"
+    )
+    error = _cli(native, *_RUN, status=5)
+    assert error["code"] == "BACKTEST_FAILED"
+    assert "RuntimeError" in error["message"] and expected in error["message"]
+    saved = native.backtests.show(error["details"]["run_id"])
+    assert saved["diagnostics"]["status"] == "failed"
+    assert saved["engine_runtime"] is None
+    assert error["details"]["artifacts"] == saved["artifacts"]
+
+
 def test_cli_returns_the_original_commission_error_and_saved_diagnostics(native):
     error = _cli(native, *_RUN, "--parameters", "-", status=5, stdin='{"stock_commission_multiplier":0}')
     assert error["code"] == "BACKTEST_FAILED"

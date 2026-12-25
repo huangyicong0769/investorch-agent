@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from investorch.backtest.errors import BacktestDataError, BacktestStrategyError, safe_message, unwrap_backtest_error
+from investorch.backtest.errors import ENGINE_CAUSE, BacktestDataError, BacktestStrategyError
 from investorch.backtest.parameters import BacktestOverrides
 from investorch.cli.common import CliError, read_object
 
@@ -100,16 +100,18 @@ def execute(args: argparse.Namespace, core) -> dict[str, Any]:
         except CliError:
             raise
         except Exception as error:
-            raise _failure(action, error, core.config.secret_values()) from error
+            raise _failure(action, error) from error
 
 
-def _failure(action: str, error: Exception, secrets: list[str]) -> CliError:
+def _failure(action: str, error: Exception) -> CliError:
     details = {}
+    engine_cause = None
     for note in reversed(getattr(error, "__notes__", ())):
-        if note.startswith("Backtest artifacts: "):
+        if not details and note.startswith("Backtest artifacts: "):
             artifacts = json.loads(note.removeprefix("Backtest artifacts: "))
             details = {"run_id": artifacts.pop("run_id"), "artifacts": artifacts}
-            break
+        elif engine_cause is None and note.startswith(ENGINE_CAUSE):
+            engine_cause = note.removeprefix(ENGINE_CAUSE)
     if isinstance(error, ValidationError):
         return CliError(
             "BACKTEST_PARAMETERS_INVALID", "Invalid backtest overrides. See config schema for allowed values."
@@ -138,8 +140,6 @@ def _failure(action: str, error: Exception, secrets: list[str]) -> CliError:
         message = "Required market data or configuration is missing."
         if str(error).startswith(("RQAlpha bundle not found", "CNEquity config not found")):
             message = str(error)
-    elif action == "run" and details:
-        cause = unwrap_backtest_error(error)
-        if cause is not error or isinstance(cause, ValueError):
-            message = safe_message(f"{type(cause).__name__}: {cause}", secrets)
+    elif action == "run" and details and engine_cause:
+        message = engine_cause
     return CliError(code, message, exit_code=5, details=details)

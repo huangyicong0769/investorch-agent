@@ -2,6 +2,8 @@
 
 import re
 
+ENGINE_CAUSE = "RQAlpha cause: "
+
 
 class BacktestDataError(RuntimeError):
     """A required local data source is unavailable or fails its contract."""
