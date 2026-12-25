@@ -12,6 +12,31 @@ import pytest
 from investorch import api as io
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("0001-01-01T00:00:00+08:00", "0001-01-01T00:00:00+07:00"),
+        ("9999-12-31T23:59:59-07:00", "9999-12-31T23:59:59-08:00"),
+    ],
+)
+async def test_economic_instants_can_cross_the_limits_of_the_utc_calendar(tmp_path, first, second):
+    core = io.init_core(root=tmp_path)
+    ops = core.portfolios
+    portfolio = await ops.create(name="Boundary", base_currency="CNY")
+    await ops.record_cash_flow(
+        portfolio.id, amount=Decimal(5), effective_at=datetime.fromisoformat(second), source="fixture"
+    )
+    await ops.adjust_cash(
+        portfolio.id,
+        resulting_amount=Decimal(100),
+        reason="statement",
+        effective_at=datetime.fromisoformat(first),
+        source="fixture",
+    )
+    assert io.rebuild_portfolio_projection(core.config.portfolio_db, portfolio.id).cash == {"CNY": Decimal(105)}
+    assert [e.effective_at.isoformat() for e in await ops.list_ledger(portfolio.id)] == [second, first]
+
+
 async def test_fall_back_hour_uses_the_same_economic_order_before_and_after_reload(tmp_path):
     core = io.init_core(root=tmp_path)
     portfolio = await core.portfolios.create(name="DST", base_currency="CNY")

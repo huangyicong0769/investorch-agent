@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
@@ -34,11 +34,15 @@ from investorch.portfolio.domain import (
     Void,
 )
 
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+type _EconomicKey = tuple[datetime | timedelta, int]
 
-def _economic_key(entry: LedgerEntry) -> tuple[datetime, int]:
-    # Comparing datetimes with the same ZoneInfo ignores fold during a repeated hour.
+
+def _economic_key(entry: LedgerEntry) -> _EconomicKey:
+    # A UTC-relative duration respects fold and can extend past the calendar limits.
+    # Keep naive wall times comparable only with other naive times.
     when = entry.effective_at
-    return (when if when.utcoffset() is None else when.astimezone(UTC), entry.sequence)
+    return (when if when.utcoffset() is None else when - _UTC_EPOCH, entry.sequence)
 
 
 def project_portfolio(portfolio: Portfolio, entries: Iterable[LedgerEntry]) -> PortfolioState:
@@ -156,7 +160,7 @@ def position_transfer_payloads(
 
 
 def _replay(
-    portfolio: Portfolio, entries: Iterable[LedgerEntry], *, before: tuple[datetime, int] | None = None
+    portfolio: Portfolio, entries: Iterable[LedgerEntry], *, before: _EconomicKey | None = None
 ) -> dict[str | None, _Account]:
     ledger = tuple(entries)
     _validate_entry_types(ledger)
