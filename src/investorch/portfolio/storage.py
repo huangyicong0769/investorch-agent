@@ -198,6 +198,15 @@ def _read_holding(instrument: InstrumentId, row: sqlite3.Row) -> HoldingState:
     return HoldingState(instrument, quantity, cost)
 
 
+def _holding_values(holding: HoldingState) -> tuple[str, str, str, str | None]:
+    return (
+        holding.instrument.code,
+        holding.instrument.market,
+        str(holding.quantity),
+        serialize_cost(holding.total_cost, holding.exact_cost),
+    )
+
+
 def _get_portfolio_state(connection: sqlite3.Connection, portfolio_id: str) -> PortfolioState:
     if _get_portfolio(connection, portfolio_id) is None:
         raise PortfolioNotFoundError(f"Portfolio not found: {portfolio_id}")
@@ -351,14 +360,8 @@ def _replace_projection(connection: sqlite3.Connection, state: PortfolioState) -
         ) VALUES (?, ?, ?, ?, ?)
         """,
         [
-            (
-                state.portfolio_id,
-                instrument.code,
-                instrument.market,
-                str(holding.quantity),
-                serialize_cost(holding.total_cost, holding.exact_cost),
-            )
-            for instrument, holding in sorted(state.holdings.items(), key=lambda item: (item[0].code, item[0].market))
+            (state.portfolio_id, *_holding_values(holding))
+            for holding in sorted(state.holdings.values(), key=lambda h: (h.instrument.code, h.instrument.market))
         ],
     )
     connection.execute("DELETE FROM portfolio_cash WHERE portfolio_id = ?", (state.portfolio_id,))
@@ -526,17 +529,7 @@ def _replace_attributed_projection(connection: sqlite3.Connection, state: Portfo
     for account_id, account in state.accounts.items():
         connection.executemany(
             "INSERT INTO portfolio_account_holdings VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    portfolio_id,
-                    account_id,
-                    instrument.code,
-                    instrument.market,
-                    str(holding.quantity),
-                    serialize_cost(holding.total_cost, holding.exact_cost),
-                )
-                for instrument, holding in account.holdings.items()
-            ],
+            [(portfolio_id, account_id, *_holding_values(holding)) for holding in account.holdings.values()],
         )
         connection.executemany(
             "INSERT INTO portfolio_account_cash VALUES (?, ?, ?, ?)",
