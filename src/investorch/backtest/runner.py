@@ -1,5 +1,4 @@
 import math
-import re
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
@@ -12,7 +11,7 @@ from investorch.config import CoreConfig
 from investorch.config_schema import BacktestRuntimeConfig
 
 from .bundle import validate_rqalpha_bundle
-from .errors import BacktestDataError, BacktestStrategyError
+from .errors import BacktestDataError, BacktestStrategyError, safe_message
 from .execution_log import NativeExecutionLog
 from .parameters import resolve_backtest_parameters
 
@@ -39,13 +38,7 @@ def _strategy_failure(error: CustomException, config: CoreConfig) -> BacktestStr
     if location is None:
         return None
     message = error.error.msg or ""
-    for secret in sorted(config.secret_values(), key=len, reverse=True):
-        if secret:
-            message = message.replace(secret, "<redacted>")
-    message = re.sub(r"([\"'])(?:[A-Za-z]:[\\/]|/|\\\\|~/).*?\1", "<path>", message)
-    message = re.sub(r"(?:[A-Za-z]:[\\/]|(?<!\w)/|\\\\|~/)[^\"'<>|,;)}\]\r\n]+", "<path>", message)
-    message = "".join(char for char in message if char in "\n\t" or ord(char) >= 32)
-    message = " ".join(message.split())[:1000]
+    message = safe_message(message, config.secret_values())
     return BacktestStrategyError(f"Strategy error at {location}: {type(cause).__name__}: {message}")
 
 

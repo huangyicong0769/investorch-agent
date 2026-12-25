@@ -37,6 +37,9 @@ def core(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path_factory.getbasetemp() / ".mpl-cache"))
+    config_dir = tmp_path / ".rqalpha"
+    config_dir.mkdir()
+    (config_dir / "config.yml").write_text("base:\n  rqdatac_uri: disabled\n", encoding="utf-8")
     return init_core(root=tmp_path / "instance", workspace="research")
 
 
@@ -280,3 +283,15 @@ def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core
     assert result["diagnostics"]["status"] == "completed"
     assert set(Path("loads").read_text(encoding="utf-8").splitlines()) == {str(path)}
     assert core.backtests.show(result["run_id"])["request"]["data_source"] == "cnequity_overlay"
+
+
+def test_cli_returns_the_original_commission_error_and_saved_diagnostics(native):
+    error = _cli(native, *_RUN, "--parameters", "-", status=5, stdin='{"stock_commission_multiplier":0}')
+    assert error["code"] == "BACKTEST_FAILED"
+    cause = "etf_commission.default.min_commission must be 0 when commission_rate is 0"
+    assert cause in error["message"] and "ValueError" in error["message"]
+    saved = native.backtests.show(error["details"]["run_id"])
+    assert error["details"]["artifacts"] == saved["artifacts"]
+    assert saved["diagnostics"]["status"] == "failed" and cause in saved["diagnostics"]["preview"]
+    assert saved["runtime"]["stock_commission_multiplier"] == 0
+    assert saved["runtime"]["stock_min_commission"] == 5

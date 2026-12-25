@@ -59,4 +59,8 @@ Use a trusted RQAlpha 6.4.2 bundle in the configured directory. For example, wit
 
 The engine matches against the current daily close before slippage. Keep slippage in [0, 1). Other rates, costs and multipliers must be nonnegative. Setting the minimum commission to zero leaves the commission multiplier active. With `pit_tax=false` the engine uses its fixed tax rate. Use `tax_multiplier=0` to simulate zero stamp tax.
 
+For a zero-commission experiment with RQAlpha 6.4.2 defaults, set both `stock_commission_multiplier`
+and `stock_min_commission` to zero. The inherited ETF commission profile rejects a zero rate with a
+positive minimum. The CLI includes the engine's reason and the saved run ID in the error receipt.
+
 A run writes `request.json`, `strategy.py`, `execution.log` and `diagnostics.json` under `<artifact_dir>/<run_id>`. The request identifies the engine, data source, relative source path, strategy SHA-256 and effective parameters. Successful runs also save `summary.json` and the available portfolio, trades, account, positions and benchmark CSVs. Preserve the data vintage separately. Keep the source stable throughout execution because the engine still reads the original path. Logs and strategy files can contain private content.

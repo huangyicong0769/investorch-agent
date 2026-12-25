@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from investorch.backtest.errors import BacktestDataError, BacktestStrategyError
+from investorch.backtest.errors import BacktestDataError, BacktestStrategyError, safe_message, unwrap_backtest_error
 from investorch.backtest.parameters import BacktestOverrides
 from investorch.cli.common import CliError, read_object
 
@@ -100,10 +100,10 @@ def execute(args: argparse.Namespace, core) -> dict[str, Any]:
         except CliError:
             raise
         except Exception as error:
-            raise _failure(action, error) from error
+            raise _failure(action, error, core.config.secret_values()) from error
 
 
-def _failure(action: str, error: Exception) -> CliError:
+def _failure(action: str, error: Exception, secrets: list[str]) -> CliError:
     details = {}
     for note in reversed(getattr(error, "__notes__", ())):
         if note.startswith("Backtest artifacts: "):
@@ -138,4 +138,8 @@ def _failure(action: str, error: Exception) -> CliError:
         message = "Required market data or configuration is missing."
         if str(error).startswith(("RQAlpha bundle not found", "CNEquity config not found")):
             message = str(error)
+    elif action == "run" and details:
+        cause = unwrap_backtest_error(error)
+        if cause is not error or isinstance(cause, ValueError):
+            message = safe_message(f"{type(cause).__name__}: {cause}", secrets)
     return CliError(code, message, exit_code=5, details=details)
