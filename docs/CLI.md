@@ -86,4 +86,6 @@ Native commands with `--json` write a single UTF-8 document. Read `schema_versio
 | 4 | Inspect current state and the error code. Never assume a busy or conflicted operation can be repeated safely. |
 | 5 | Inspect data and strategy errors. For a run that started, check `error.details.run_id` and the saved artifacts. |
 
-Older management formats are preserved. `doctor --json` and `upgrade check --json` report `scope`, `checks` and `exit_code` (0 healthy, 1 warning or unknown, 2 error). `migrate portfolio` emits its migration report and exits 1 when blocked. [Backup](Backup_and_Recovery.md) emits `path`, `verified` or `restored` with `manifest`. `investorch --root DIR data ...` passes everything after `data` to an independently installed CNEquity process in DIR. Its output and status belong to that CLI.
+Older management formats are preserved. `doctor --json` and `upgrade check --json` report `scope`, `checks` and `exit_code` (0 healthy, 1 warning or unknown, 2 error). `migrate portfolio` emits its migration report and exits 1 when blocked. [Backup](Backup_and_Recovery.md) emits `path`, `verified` or `restored` with `manifest`.
+
+`investorch --root DIR data ...` passes everything after `data` to an independently installed CNEquity process in the existing directory DIR. Its output and status belong to that CLI. This command neither initializes an instance nor opens the Portfolio database.

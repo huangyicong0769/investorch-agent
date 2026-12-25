@@ -18,6 +18,7 @@ from pathlib import Path
 from investorch import api
 from investorch.cli import backtest, backup, portfolio
 from investorch.cli.common import CliError, decode_json
+from investorch.config import resolve_root
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
 
 SCHEMA_VERSION = 1
@@ -172,8 +173,10 @@ def _data(argv, root):
         raise CliError(
             "CNEQUITY_MISSING", "The optional cnequity package is required for investorch data.", exit_code=3
         )
-    config = api.open_core(root=root).config
-    return subprocess.run([sys.executable, "-m", "cnequity", *argv], cwd=config.root, check=False).returncode
+    directory = resolve_root(root)
+    if not directory.is_dir():
+        raise api.InstanceError("The data command requires an existing root directory.")
+    return subprocess.run([sys.executable, "-m", "cnequity", *argv], cwd=directory, check=False).returncode
 
 
 def _render(data):

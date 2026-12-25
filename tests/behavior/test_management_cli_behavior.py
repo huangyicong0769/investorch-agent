@@ -168,11 +168,16 @@ def test_locale_cannot_turn_a_committed_write_into_an_encoding_error(tmp_path, m
     assert repeated.returncode == 2 and not (tmp_path / "other").exists()
 
 
-def test_data_uses_child_cwd_and_forwards_all_provider_flags(tmp_path, monkeypatch):
+@pytest.mark.parametrize("instance", ["ready", "empty", "invalid-ledger"])
+def test_data_uses_child_cwd_and_forwards_all_provider_flags(tmp_path, monkeypatch, instance):
     from investorch.api import init_core
 
     root = tmp_path / "app"
-    init_core(root=root)
+    root.mkdir()
+    if instance != "empty":
+        core = init_core(root=root)
+        if instance == "invalid-ledger":
+            core.config.portfolio_db.write_bytes(b"unavailable")
     provider = tmp_path / "cnequity"
     provider.mkdir()
     (provider / "__init__.py").touch()
@@ -184,3 +189,7 @@ def test_data_uses_child_cwd_and_forwards_all_provider_flags(tmp_path, monkeypat
     result = run_cli(tmp_path, "--root", str(root), "data", *options)
     assert result.returncode == 7 and json.loads(result.stdout) == [str(root), options]
     assert not (tmp_path / "home/.investorch").exists()
+    if instance == "empty":
+        assert not list(root.iterdir())
+    if instance == "invalid-ledger":
+        assert core.config.portfolio_db.read_bytes() == b"unavailable"
