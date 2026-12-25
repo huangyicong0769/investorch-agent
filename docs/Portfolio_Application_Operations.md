@@ -66,8 +66,9 @@ command time even if a competing write changed the account location.
 
 ## Coordination between callers
 
-Each service instance holds its own asynchronous mutation lock. The SQLite transaction covers one
-ledger operation and its projections. Keep independent writers sequential when archiving,
+Each service instance holds its own asynchronous mutation lock until a submitted write finishes,
+even if its caller cancels the request. A cancelled operation may have committed. The SQLite
+transaction covers one ledger operation and its projections. Keep independent writers sequential when archiving,
 renaming and recording entries. A check made in one process may become stale before a later write.
 If a receipt is missing, compare the ledger before considering another submission.
 

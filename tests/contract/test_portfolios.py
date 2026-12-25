@@ -1,11 +1,59 @@
 """Exercise the public asynchronous portfolio API with a local ledger."""
 
+import asyncio
+import sqlite3
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 
 from investorch import api as io
+
+
+@pytest.mark.parametrize("operation", ["rename", "cash"])
+async def test_cancelling_a_writer_cannot_release_the_next_mutation_early(tmp_path, monkeypatch, operation):
+    ops = io.init_core(root=tmp_path).portfolios
+    portfolio = await ops.create(name="Original", base_currency="CNY")
+    started, resume = threading.Event(), threading.Event()
+    connect = sqlite3.connect
+
+    def pause_first_write(statement):
+        if statement == "BEGIN IMMEDIATE" and not started.is_set():
+            started.set()
+            resume.wait(10)
+
+    def connected(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(pause_first_write)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", connected)
+    pending = asyncio.create_task(
+        ops.update_metadata(portfolio.id, name="Renamed")
+        if operation == "rename"
+        else ops.record_cash_flow(portfolio.id, amount=Decimal("7"), source="fixture")
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        pending.cancel()
+        await asyncio.sleep(0)
+        archive = asyncio.create_task(ops.archive(portfolio.id))
+        pending.cancel()
+        await asyncio.sleep(0)
+        completed_early = pending.done()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await archive
+    assert not completed_early
+    stored = await ops.get(portfolio.id)
+    assert stored.status is io.PortfolioStatus.ARCHIVED
+    if operation == "rename":
+        assert stored.name == "Renamed"
+    else:
+        assert (await ops.get_state(portfolio.id)).cash == {"CNY": Decimal("7")}
 
 
 async def test_async_portfolio_workflow(tmp_path):
