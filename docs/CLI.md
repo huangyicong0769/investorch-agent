@@ -69,6 +69,10 @@ investorch backtest show "$RUN_ID" --json
 
 Read `RUN_ID` from the run response. `inspect` without symbols reports aggregate stock coverage. The CNEquity overlay does not support this inspection. Runs execute Python with the caller's permissions. Keep the source and data unchanged until completion. A successful execution may still contain warnings, rejected orders or no fills. Check `diagnostics` and the local CSVs. `show` reads saved artifacts without rerunning the strategy. A historical run can lack diagnostics.
 
+Compare the parameters Core sent in `runtime` with [RQAlpha's initialized settings](Configuration.md#checking-the-engine)
+in `engine_runtime`. Check `engine_runtime.stock_cost.min_commission` for the stock fee model's minimum.
+An unavailable observation is null. A failed run can include the engine's reason, run ID and artifact paths.
+
 ## Output and recovery
 
 Native commands with `--json` write a single UTF-8 document. Read `schema_version` and `ok` first. A successful response contains `data`. A failure includes `error.code`, `message`, `details` and `retryable`. Logs and operator guidance use stderr. An example of an empty result follows.

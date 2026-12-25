@@ -134,6 +134,11 @@ class BacktestOperations:
             # RQAlpha's absolute strategy_file is presented relative to the Workspace.
             if "strategy_file" in summary:
                 summary["strategy_file"] = relative_strategy
+            engine_runtime = _normalize_json(raw_result.get("investorch_runtime"))
+            if engine_runtime is not None:
+                path = result_dir / "engine_runtime.json"
+                _write_json(path, engine_runtime)
+                artifacts["engine_runtime"] = path.relative_to(workspace).as_posix()
             artifacts.update(
                 _write_backtest_artifacts(
                     workspace=workspace, result_dir=result_dir, summary=summary, analyser=analyser
@@ -151,6 +156,7 @@ class BacktestOperations:
             "engine": "rqalpha",
             "engine_version": engine_version,
             "runtime": runtime.model_dump(),
+            "engine_runtime": engine_runtime,
             "summary": summary,
             "artifacts": artifacts,
             "diagnostics": execution_log.diagnostics(status),
@@ -168,7 +174,12 @@ class BacktestOperations:
         if not folder.is_dir():
             raise FileNotFoundError("No saved backtest with this run_id")
         artifacts = {"result_dir": folder.relative_to(workspace).as_posix()}
-        files = {**_RUN_FILES, "summary": "summary.json", **{name: f"{name}.csv" for name in _TABULAR_RESULTS}}
+        files = {
+            **_RUN_FILES,
+            "summary": "summary.json",
+            "engine_runtime": "engine_runtime.json",
+            **{name: f"{name}.csv" for name in _TABULAR_RESULTS},
+        }
         for key, name in files.items():
             path = folder / name
             if path.is_symlink():
@@ -200,6 +211,7 @@ class BacktestOperations:
             "engine": request["engine"],
             "engine_version": request["engine_version"],
             "runtime": request["runtime"],
+            "engine_runtime": _read_object(folder / "engine_runtime.json") if "engine_runtime" in artifacts else None,
             "request": request,
             "summary": summary,
             "artifacts": artifacts,

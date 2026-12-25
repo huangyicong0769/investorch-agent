@@ -42,7 +42,7 @@ class PathsConfig(ConfigSection):
 
 
 class BacktestRuntimeConfig(ConfigSection):
-    """Simulation defaults, also used as an immutable effective run snapshot."""
+    """Simulation defaults and the resolved settings Core sends to RQAlpha."""
 
     model_config = ConfigDict(frozen=True)
 

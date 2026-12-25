@@ -108,6 +108,7 @@ def _build_rqalpha_config(
             "auto_update_bundle": False,
         },
         "mod": {
+            "investorch_runtime": {"enabled": True, "lib": "investorch.backtest.runtime_mod"},
             "investorch_cnequity": {
                 "enabled": use_cnequity,
                 "lib": "investorch.backtest.rqalpha_mod",

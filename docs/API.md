@@ -51,6 +51,10 @@ with TemporaryDirectory() as directory:
 
 Use `get_portfolio_state_with_attribution(path, portfolio_id)` and the exported broker, account and projection helpers when exact account attribution is required. The low-level storage functions retained from 0.3.3 include `append_ledger_operation` and `rebuild_portfolio_projection`. They bypass application-level preconditions. Restrict them to controlled maintenance. In particular, preserve transfer pairs when reviewing corrections.
 
+Both `backtests.run` and `backtests.show` return the resolved Core request in `runtime` and the
+[engine observation](Configuration.md#checking-the-engine) in `engine_runtime`. A missing observation
+is `None`. Review `diagnostics` and the trades before comparing results.
+
 ### Position transfers
 
 Call `await ops.transfer_position(source_portfolio_id=a.id, destination_portfolio_id=b.id, instrument=stock, quantity=Decimal("100"), source="statement")`.

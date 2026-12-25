@@ -63,4 +63,16 @@ For a zero-commission experiment with RQAlpha 6.4.2 defaults, set both `stock_co
 and `stock_min_commission` to zero. The inherited ETF commission profile rejects a zero rate with a
 positive minimum. The CLI includes the engine's reason and the saved run ID in the error receipt.
 
-A run writes `request.json`, `strategy.py`, `execution.log` and `diagnostics.json` under `<artifact_dir>/<run_id>`. The request identifies the engine, data source, relative source path, strategy SHA-256 and effective parameters. Successful runs also save `summary.json` and the available portfolio, trades, account, positions and benchmark CSVs. Preserve the data vintage separately. Keep the source stable throughout execution because the engine still reads the original path. Logs and strategy files can contain private content.
+A run writes `request.json`, `strategy.py`, `execution.log` and `diagnostics.json` under `<artifact_dir>/<run_id>`. The request identifies the engine, data source, relative source path, strategy SHA-256 and parameters sent by Core. Successful runs also save `summary.json` and the available portfolio, trades, account, positions and benchmark CSVs. Preserve the data vintage separately. Keep the source stable throughout execution because the engine still reads the original path. Logs and strategy files can contain private content.
+
+### Checking the engine
+
+Compare `runtime` in the request with `engine_runtime.json` from the run. The latter records the RQAlpha
+`POST_SYSTEM_INIT` event, dates, loaded modules and selected settings after module initialization.
+RQAlpha calls the `current_bar` mode `CURRENT_BAR_CLOSE`. The `stock_cost` and `etf_cost` fields come from
+the registered built-in fee models. An unrecognized or missing model yields null for that field.
+
+An external `cn_stock_min_commission` setting can leave `config.stock_min_commission` at 5 while
+`stock_cost.min_commission` is 17. Review engine warnings and the transaction costs in `trades.csv`.
+The snapshot describes initialization. Strategies and extensions may change behavior later. The caller
+manages RQAlpha configuration files, extensions and the execution environment used for comparisons.
