@@ -39,6 +39,7 @@ def check_package() -> str:
         "logbook",
         "numpy",
         "pydantic",
+        "pyyaml",
         "rqalpha",
         "tomlkit",
     }
