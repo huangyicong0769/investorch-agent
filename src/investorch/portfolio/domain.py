@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import PurePosixPath, PureWindowsPath
+
+from investorch.portfolio.basis import Cost, decimal_value
 
 
 class PortfolioDomainError(ValueError):
@@ -349,18 +352,26 @@ class HoldingState:
     instrument: InstrumentId
     quantity: Decimal
     total_cost: Decimal | None
+    exact_cost: Cost = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument, InstrumentId):
             raise PortfolioDomainError("instrument must be an InstrumentId")
         _require_positive(self.quantity, "quantity")
         _require_optional_non_negative(self.total_cost, "total_cost")
+        object.__setattr__(self, "exact_cost", None if self.total_cost is None else Fraction(self.total_cost))
+
+    @classmethod
+    def from_exact(cls, instrument: InstrumentId, quantity: Decimal, cost: Cost) -> HoldingState:
+        holding = cls(instrument, quantity, None if cost is None else decimal_value(cost))
+        object.__setattr__(holding, "exact_cost", cost)
+        return holding
 
     @property
     def average_cost(self) -> Decimal | None:
-        if self.total_cost is None:
+        if self.exact_cost is None:
             return None
-        return self.total_cost / self.quantity
+        return decimal_value(self.exact_cost / Fraction(self.quantity))
 
 
 @dataclass(frozen=True, slots=True)

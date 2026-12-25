@@ -26,7 +26,7 @@ def test_source_import_boundaries():
         assert not {name.split(".")[0] for name in names} & CLIENTS, source
         if source.parent == SRC / "cli":
             assert not {"investorch.portfolio.storage", "investorch.portfolio.ledger"} & names, source
-        if source.name in {"domain.py", "ledger.py"}:
+        if source.name in {"domain.py", "ledger.py", "basis.py"}:
             assert not names - {
                 "__future__",
                 "json",
@@ -35,9 +35,11 @@ def test_source_import_boundaries():
                 "datetime",
                 "decimal",
                 "enum",
+                "fractions",
                 "pathlib",
                 "collections.abc",
                 "typing",
+                "investorch.portfolio.basis",
                 "investorch.portfolio.domain",
             }, source
         if source.parent != SRC / "cli" and source.name != "__main__.py":

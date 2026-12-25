@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from contextlib import closing
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 
 from investorch.portfolio.domain import (
@@ -187,6 +188,31 @@ def get_portfolio_state(db_path: str | Path, portfolio_id: str) -> PortfolioStat
         return _get_portfolio_state(connection, portfolio_id)
 
 
+def _stored_cost(holding: HoldingState) -> str | None:
+    cost = holding.exact_cost
+    if cost is None:
+        return None
+    if cost == holding.total_cost:
+        return str(holding.total_cost)
+    # Integer-to-Decimal conversion also works for denominators over 4,300 digits.
+    return f"{Decimal(cost.numerator)}/{Decimal(cost.denominator)}"
+
+
+def _read_holding(instrument: InstrumentId, row: sqlite3.Row) -> HoldingState:
+    quantity = Decimal(row["quantity"])
+    text = row["total_cost"]
+    if text is None or "/" not in text:
+        return HoldingState(instrument, quantity, None if text is None else Decimal(text))
+    numerator, denominator = text.split("/")
+    if not numerator.isdecimal() or not denominator.isdecimal() or not Decimal(denominator):
+        raise ValueError("expected a non-negative cost with a positive denominator")
+    cost = Fraction(int(Decimal(numerator)), int(Decimal(denominator)))
+    holding = HoldingState.from_exact(instrument, quantity, cost)
+    if _stored_cost(holding) != text:
+        raise ValueError("non-canonical fractional cost")
+    return holding
+
+
 def _get_portfolio_state(connection: sqlite3.Connection, portfolio_id: str) -> PortfolioState:
     if _get_portfolio(connection, portfolio_id) is None:
         raise PortfolioNotFoundError(f"Portfolio not found: {portfolio_id}")
@@ -202,11 +228,7 @@ def _get_portfolio_state(connection: sqlite3.Connection, portfolio_id: str) -> P
             (portfolio_id,),
         ):
             instrument = InstrumentId(row["instrument_code"], row["market"])
-            holdings[instrument] = HoldingState(
-                instrument,
-                Decimal(row["quantity"]),
-                None if row["total_cost"] is None else Decimal(row["total_cost"]),
-            )
+            holdings[instrument] = _read_holding(instrument, row)
         cash = {
             row["currency"]: Decimal(row["amount"])
             for row in connection.execute(
@@ -349,7 +371,7 @@ def _replace_projection(connection: sqlite3.Connection, state: PortfolioState) -
                 instrument.code,
                 instrument.market,
                 str(holding.quantity),
-                None if holding.total_cost is None else str(holding.total_cost),
+                _stored_cost(holding),
             )
             for instrument, holding in sorted(state.holdings.items(), key=lambda item: (item[0].code, item[0].market))
         ],
@@ -526,7 +548,7 @@ def _replace_attributed_projection(connection: sqlite3.Connection, state: Portfo
                     instrument.code,
                     instrument.market,
                     str(holding.quantity),
-                    None if holding.total_cost is None else str(holding.total_cost),
+                    _stored_cost(holding),
                 )
                 for instrument, holding in account.holdings.items()
             ],
@@ -557,9 +579,7 @@ def _get_portfolio_state_with_attribution(
         ):
             holdings, _ = slices.setdefault(row["broker_account_id"], ({}, {}))
             instrument = InstrumentId(row["instrument_code"], row["market"])
-            holdings[instrument] = HoldingState(
-                instrument, Decimal(row["quantity"]), None if row["total_cost"] is None else Decimal(row["total_cost"])
-            )
+            holdings[instrument] = _read_holding(instrument, row)
         for row in connection.execute(
             "SELECT * FROM portfolio_account_cash WHERE portfolio_id = ? ORDER BY broker_account_id, currency",
             (portfolio_id,),
