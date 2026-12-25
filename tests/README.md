@@ -5,6 +5,7 @@ Use `uv sync --locked --dev` followed by `uv run --locked pytest`. Run `uv run -
 | Coverage | Entry point |
 | --- | --- |
 | CLI receipts, ledger readback and Python operations | `contract/test_portfolio_cli.py`, `contract/test_portfolios.py` |
+| Exact costs, incoming snapshots, retries and corrections | `contract/test_portfolio_costs.py` |
 | Dependency and import boundaries | `contract/test_boundaries.py` |
 | Root lifecycle, settings, adoption and diagnostics | `behavior/test_instance.py`, `behavior/test_adoption.py`, `behavior/test_management_cli_behavior.py` |
 | Historical v1–v5 SQL and v6 projections | `behavior/test_portfolio_migration_cli_behavior.py`, `behavior/fixtures`, `support/portfolio_migration.py` |

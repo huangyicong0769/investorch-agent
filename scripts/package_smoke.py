@@ -50,6 +50,7 @@ def check_package() -> str:
     assert all(hasattr(api, key) for key in api.__all__)
     assert callable(cli.entrypoint) and api.LATEST_SCHEMA_VERSION == 6
     assert importlib.util.find_spec("investorch.backtest.rqalpha_mod")
+    assert importlib.util.find_spec("investorch.backtest.runtime_mod")
     members = {str(entry) for entry in package.files or []}
     assert "investorch/__main__.py" in members
     assert all(name.endswith((".py", ".pyc")) for name in members if name.startswith("investorch/"))
@@ -137,12 +138,19 @@ def qualify(directory: Path) -> dict:
     assert all(e["operation_id"] == corrected["operation_id"] and e["source"] == "cli" for e in latest["entries"])
     cash = portfolio("show", pid)["state"]["cash"]["CNY"]
     assert Decimal(cash) == Decimal("8975.01")
+    target = portfolio("create", "--name", "Target", "--base-currency", "CNY")["portfolio"]["portfolio_id"]
+    moved = portfolio("transfer-position", pid, target, data=dict(code="600000", market="SH", quantity="50"))
+    for identity in (pid, target):
+        assert moved["states"][identity]["holdings"][0]["total_cost"] == "512.495"
+        assert portfolio("ledger", identity)["entries"][-1]["payload"]["transferred_cost"] == "512.495"
+    latest = portfolio("ledger", pid, "--limit", "2")
     output = directory / "business.zip"
     assert json.loads(run("backup", "create", "--output", str(output)))["manifest"]["scope"] == "core"
     assert json.loads(run("backup", "verify", str(output)))["verified"] is True
     recovered = directory / "restored"
     assert json.loads(run("backup", "restore", str(output), "--destination", str(recovered)))["restored"]
     assert portfolio("ledger", pid, "--limit", "2", "--root", str(recovered)) == latest
+    assert portfolio("show", target, "--root", str(recovered))["state"] == moved["states"][target]
     assert {p.relative_to(root).as_posix() for p in root.rglob("*")} == {
         "state",
         "workspace",

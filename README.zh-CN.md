@@ -8,7 +8,7 @@ InvestOrch 在本地记录投资组合和流水，用 RQAlpha 做股票日频回
 
 ## 试记一笔交易
 
-支持 macOS 和 Linux 上的 Python 3.12–3.14。开发者可在仓库中运行 `uv sync --locked --dev`，然后执行 `source .venv/bin/activate`。使用本地构建的 wheel 时，执行 `uv tool install /绝对路径/investorch-0.4.0-py3-none-any.whl` 即可独立安装。
+支持 macOS 和 Linux 上的 Python 3.12–3.14。开发者可在仓库中运行 `uv sync --locked --dev`，然后执行 `source .venv/bin/activate`。使用本地构建的 wheel 时，执行 `uv tool install /绝对路径/investorch-0.4.1-py3-none-any.whl` 即可独立安装。
 
 示例在全新的临时目录中记录一笔虚构的已成交交易，全程不会发送订单。
 
@@ -36,4 +36,4 @@ investorch portfolio ledger "$P" --limit 1 --root "$ROOT" --json
 
 用 `investorch version --json` 查看能力，`investorch portfolio --help` 查看组合命令，`investorch doctor --json` 检查业务实例。归档、记账和修改元数据请依次执行。本地 Shell 具有当前用户的文件权限，宿主应在写入或执行可信策略前取得确认。
 
-参见 [0.4.0 变更说明](docs/releases/0.4.0.zh-CN.md)、[测试](tests/README.md)、[发布](docs/Publishing.md)、[许可证](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。RQAlpha 和 RQRisk 适用各自的许可条款。
+参见 [0.4.1 变更说明](docs/releases/0.4.1.zh-CN.md)、[测试](tests/README.md)、[发布](docs/Publishing.md)、[许可证](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。RQAlpha 和 RQRisk 适用各自的许可条款。
