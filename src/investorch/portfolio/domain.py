@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import PurePosixPath, PureWindowsPath
+
+from investorch.portfolio.basis import Cost, TransferSnapshot, decimal_value
 
 
 class PortfolioDomainError(ValueError):
@@ -223,6 +226,8 @@ class PositionTransfer:
     direction: TransferDirection
     quantity: Decimal
     transferred_cost: Decimal | None
+    exact_cost: Cost = field(default=None, kw_only=True, repr=False)
+    snapshot: TransferSnapshot | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument, InstrumentId):
@@ -231,6 +236,16 @@ class PositionTransfer:
             raise PortfolioDomainError("direction must be a TransferDirection")
         _require_positive(self.quantity, "quantity")
         _require_optional_non_negative(self.transferred_cost, "transferred_cost")
+        if self.exact_cost is None:
+            if self.transferred_cost is not None:
+                object.__setattr__(self, "exact_cost", Fraction(self.transferred_cost))
+        elif not isinstance(self.exact_cost, Fraction) or decimal_value(self.exact_cost) != self.transferred_cost:
+            raise PortfolioDomainError("transferred_cost must represent the exact transfer cost")
+        if self.snapshot is not None:
+            if self.direction is not TransferDirection.IN or not isinstance(self.snapshot, TransferSnapshot):
+                raise PortfolioDomainError("only incoming positions carry a transfer snapshot")
+            if self.snapshot.quantity != self.quantity or self.snapshot.position.cost != self.exact_cost:
+                raise PortfolioDomainError("transfer snapshot does not match quantity and cost")
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,18 +364,26 @@ class HoldingState:
     instrument: InstrumentId
     quantity: Decimal
     total_cost: Decimal | None
+    exact_cost: Cost = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument, InstrumentId):
             raise PortfolioDomainError("instrument must be an InstrumentId")
         _require_positive(self.quantity, "quantity")
         _require_optional_non_negative(self.total_cost, "total_cost")
+        object.__setattr__(self, "exact_cost", None if self.total_cost is None else Fraction(self.total_cost))
+
+    @classmethod
+    def from_exact(cls, instrument: InstrumentId, quantity: Decimal, cost: Cost) -> HoldingState:
+        holding = cls(instrument, quantity, None if cost is None else decimal_value(cost))
+        object.__setattr__(holding, "exact_cost", cost)
+        return holding
 
     @property
     def average_cost(self) -> Decimal | None:
-        if self.total_cost is None:
+        if self.exact_cost is None:
             return None
-        return self.total_cost / self.quantity
+        return decimal_value(self.exact_cost / Fraction(self.quantity))
 
 
 @dataclass(frozen=True, slots=True)

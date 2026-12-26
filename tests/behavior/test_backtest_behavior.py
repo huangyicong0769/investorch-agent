@@ -37,6 +37,9 @@ def core(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path_factory.getbasetemp() / ".mpl-cache"))
+    config_dir = tmp_path / ".rqalpha"
+    config_dir.mkdir()
+    (config_dir / "config.yml").write_text("base:\n  rqdatac_uri: disabled\n", encoding="utf-8")
     return init_core(root=tmp_path / "instance", workspace="research")
 
 
@@ -95,6 +98,12 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
         request = json.loads(paths["request"].read_text(encoding="utf-8"))
         assert result["engine_version"] and request["engine_version"] == result["engine_version"]
         assert request["runtime"] == result["runtime"]
+        observed = result["engine_runtime"]
+        assert json.loads(paths["engine_runtime"].read_text(encoding="utf-8")) == observed
+        assert observed["stock_cost"]["min_commission"] == result["runtime"]["stock_min_commission"]
+        assert observed["stock_cost"]["commission_multiplier"] == result["runtime"]["stock_commission_multiplier"]
+        assert observed["config"]["slippage"] == result["runtime"]["slippage"]
+        assert observed["config"]["pit_tax"] == result["runtime"]["pit_tax"]
         assert request["strategy_sha256"] == hashlib.sha256(original).hexdigest()
         assert request["data_source"] == "rqalpha_bundle"
         assert request["initial_cash"] == 100000
@@ -188,12 +197,16 @@ def test_reopen_legacy_result_without_loading_strategy_or_following_links(core):
     before = {p: p.read_bytes() for p in folder.iterdir()}
     saved = _cli(core, "show", run_id)
     assert saved["request"]["engine_version"] == "archived"
+    assert saved["engine_runtime"] is None
     assert saved["diagnostics"] is None and saved["summary"] == {"cash": 123.45}
     assert {p: p.read_bytes() for p in folder.iterdir()} == before
     _cli(core, "show", "../outside", status=2)
     _cli(core, "show", "f" * 32, status=3)
     outside = Path.cwd() / "private.json"
     outside.write_text('{"do-not-echo": true}', encoding="utf-8")
+    (folder / "engine_runtime.json").symlink_to(outside)
+    assert _cli(core, "show", run_id, status=5)["code"] == "BACKTEST_DATA_ERROR"
+    (folder / "engine_runtime.json").unlink()
     (folder / "summary.json").unlink()
     (folder / "summary.json").symlink_to(outside)
     assert _cli(core, "show", run_id, status=5)["code"] == "BACKTEST_DATA_ERROR"
@@ -227,7 +240,11 @@ def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     error = _cli(native, *_RUN, status=5)
     assert error["code"] == "BACKTEST_STRATEGY_ERROR"
     assert "fixture.py:3" in error["message"] and "/private/absolute" not in error["message"]
-    assert native.backtests.show(error["details"]["run_id"])["diagnostics"]["status"] == "failed"
+    saved = native.backtests.show(error["details"]["run_id"])
+    assert saved["diagnostics"]["status"] == "failed"
+    assert saved["engine_runtime"]["observed_at"] == "POST_SYSTEM_INIT"
+    assert saved["engine_runtime"]["stock_cost"]["min_commission"] == 5
+    assert saved["artifacts"] == error["details"]["artifacts"]
     plain = subprocess.run(
         [sys.executable, "-m", "investorch", "backtest", *_RUN, "--root", str(native.config.root)],
         capture_output=True,
@@ -280,3 +297,77 @@ def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core
     assert result["diagnostics"]["status"] == "completed"
     assert set(Path("loads").read_text(encoding="utf-8").splitlines()) == {str(path)}
     assert core.backtests.show(result["run_id"])["request"]["data_source"] == "cnequity_overlay"
+
+
+@pytest.mark.parametrize(
+    ("settings", "kind", "expected"),
+    [
+        ("init_positions: 600000.XSHG", "RuntimeError", "order_book_id:quantity"),
+        ("init_positions: 600000.XSHG:/private/do-not-echo", "RuntimeError", "<path>"),
+        ("accounts:\n    future: [1000]", "TypeError", "list"),
+        ("items: [do-not-echo}", "ParserError", "line 3, column"),
+    ],
+)
+def test_cli_reports_early_rqalpha_configuration_errors_with_artifacts(native, settings, kind, expected):
+    Path(".rqalpha/config.yml").write_text(f"base:\n  rqdatac_uri: disabled\n  {settings}\n", encoding="utf-8")
+    error = _cli(native, *_RUN, status=5)
+    assert error["code"] == "BACKTEST_FAILED"
+    assert kind in error["message"] and expected in error["message"]
+    saved = native.backtests.show(error["details"]["run_id"])
+    assert saved["diagnostics"]["status"] == "failed"
+    assert saved["engine_runtime"] is None
+    assert error["details"]["artifacts"] == saved["artifacts"]
+
+
+def test_cli_returns_the_original_commission_error_and_saved_diagnostics(native):
+    error = _cli(native, *_RUN, "--parameters", "-", status=5, stdin='{"stock_commission_multiplier":0}')
+    assert error["code"] == "BACKTEST_FAILED"
+    cause = "etf_commission.default.min_commission must be 0 when commission_rate is 0"
+    assert cause in error["message"] and "ValueError" in error["message"]
+    saved = native.backtests.show(error["details"]["run_id"])
+    assert error["details"]["artifacts"] == saved["artifacts"]
+    assert saved["diagnostics"]["status"] == "failed" and cause in saved["diagnostics"]["preview"]
+    assert "tear down fail" not in saved["diagnostics"]["preview"]
+    assert saved["runtime"]["stock_commission_multiplier"] == 0
+    assert saved["runtime"]["stock_min_commission"] == 5
+    assert saved["engine_runtime"] is None
+
+
+def test_engine_runtime_reports_the_registered_fee_model_and_resets_each_run(native):
+    from investorch.api import BacktestOverrides
+
+    config = Path(".rqalpha/mod_config.yml")
+    for minimum in (5, 17, 5):
+        contents = (
+            "mod: {}\n"
+            if minimum == 5
+            else (
+                "mod:\n  sys_transaction_cost:\n    cn_stock_min_commission: 17\n"
+                "    etf_commission:\n      subtypes:\n        bond:\n          min_commission: 2\n"
+                "    unrelated_setting: do-not-echo\n"
+            )
+        )
+        config.write_text(contents, encoding="utf-8")
+        result = native.backtests.run(
+            "fixture.py", *_DATES, initial_cash=100000, parameters=BacktestOverrides(stock_min_commission=5)
+        )
+        observed = result["engine_runtime"]
+        assert observed["observed_at"] == "POST_SYSTEM_INIT"
+        assert observed["config"]["stock_min_commission"] == result["runtime"]["stock_min_commission"] == 5
+        assert observed["config"]["matching_type"] == "CURRENT_BAR_CLOSE"
+        assert "sys_transaction_cost" in observed["modules"]
+        assert observed["stock_cost"]["min_commission"] == minimum
+        assert observed["stock_cost"]["commission_multiplier"] == 1
+        assert observed["etf_cost"]["default"]["min_commission"] == minimum
+        assert "do-not-echo" not in json.dumps(observed)
+        if minimum == 17:
+            assert observed["config"]["cn_stock_min_commission"] == 17
+            assert observed["etf_cost"]["bond"]["min_commission"] == 2
+            assert result["diagnostics"]["warning_count"] >= 1
+            assert "cn_stock_min_commission" in result["diagnostics"]["preview"]
+        fills = _read_rows(native.config.workspace_dir / result["artifacts"]["trades"])
+        assert [float(row["transaction_cost"]) for row in fills] == [minimum, minimum + 0.525]
+        saved = native.backtests.show(result["run_id"])
+        assert saved["engine_runtime"] == observed
+        assert "engine_runtime" not in saved["request"]
+        assert config.read_text(encoding="utf-8") == contents

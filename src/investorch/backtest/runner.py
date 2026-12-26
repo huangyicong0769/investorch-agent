@@ -1,5 +1,5 @@
 import math
-import re
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
@@ -7,12 +7,13 @@ from threading import Lock
 
 from rqalpha import run_file
 from rqalpha.utils.exception import CustomException, is_user_exc
+from yaml import YAMLError
 
 from investorch.config import CoreConfig
 from investorch.config_schema import BacktestRuntimeConfig
 
 from .bundle import validate_rqalpha_bundle
-from .errors import BacktestDataError, BacktestStrategyError
+from .errors import ENGINE_CAUSE, BacktestDataError, BacktestStrategyError, safe_message, unwrap_backtest_error
 from .execution_log import NativeExecutionLog
 from .parameters import resolve_backtest_parameters
 
@@ -20,6 +21,18 @@ _COVERED_DATASETS = ("daily_bars", "adj_factors")
 # RQAlpha owns process-global Environment and function caches. run_file includes
 # config loading, analyser teardown/result construction, and final cleanup.
 _RQALPHA_LOCK = Lock()
+
+
+def _engine_message(cause: Exception, secrets: list[str]) -> str:
+    kind = type(cause).__name__
+    if isinstance(cause, YAMLError):
+        # The YAML exception text includes the input line, potentially with credentials.
+        mark = getattr(cause, "problem_mark", None)
+        location = "" if mark is None else f" at line {mark.line + 1}, column {mark.column + 1}"
+        return f"{kind}: invalid RQAlpha YAML configuration{location}."
+    if isinstance(cause, CustomException):
+        return "RQAlpha failed without a readable cause."
+    return safe_message(f"{kind}: {cause}", secrets)
 
 
 def _strategy_failure(error: CustomException, config: CoreConfig) -> BacktestStrategyError | None:
@@ -39,13 +52,7 @@ def _strategy_failure(error: CustomException, config: CoreConfig) -> BacktestStr
     if location is None:
         return None
     message = error.error.msg or ""
-    for secret in sorted(config.secret_values(), key=len, reverse=True):
-        if secret:
-            message = message.replace(secret, "<redacted>")
-    message = re.sub(r"([\"'])(?:[A-Za-z]:[\\/]|/|\\\\|~/).*?\1", "<path>", message)
-    message = re.sub(r"(?:[A-Za-z]:[\\/]|(?<!\w)/|\\\\|~/)[^\"'<>|,;)}\]\r\n]+", "<path>", message)
-    message = "".join(char for char in message if char in "\n\t" or ord(char) >= 32)
-    message = " ".join(message.split())[:1000]
+    message = safe_message(message, config.secret_values())
     return BacktestStrategyError(f"Strategy error at {location}: {type(cause).__name__}: {message}")
 
 
@@ -100,6 +107,7 @@ def _build_rqalpha_config(
     initial_cash: float,
     benchmark: str | None,
     use_cnequity: bool,
+    on_engine_init: Callable[[dict], None],
 ) -> dict:
     return {
         "extra": {"log_file": None},
@@ -115,6 +123,11 @@ def _build_rqalpha_config(
             "auto_update_bundle": False,
         },
         "mod": {
+            "investorch_runtime": {
+                "enabled": True,
+                "lib": "investorch.backtest.runtime_mod",
+                "record": on_engine_init,
+            },
             "investorch_cnequity": {
                 "enabled": use_cnequity,
                 "lib": "investorch.backtest.rqalpha_mod",
@@ -163,6 +176,7 @@ def run_backtest(
     benchmark: str | None,
     runtime: BacktestRuntimeConfig | None = None,
     *,
+    on_engine_init: Callable[[dict], None],
     execution_log: NativeExecutionLog | None = None,
 ) -> dict:
     config = config.snapshot()
@@ -188,13 +202,17 @@ def run_backtest(
                     initial_cash,
                     benchmark,
                     use_cnequity,
+                    on_engine_init,
                 ),
             )
-        except CustomException as error:
-            # RQAlpha wraps data-source failures raised during strategy execution.
-            if isinstance(error.error.exc_val, BacktestDataError):
-                raise error.error.exc_val from error
-            strategy_failure = _strategy_failure(error, config)
-            if strategy_failure is not None:
-                raise strategy_failure from error
+        except Exception as error:
+            # Config parsing can fail before RQAlpha starts wrapping exceptions.
+            cause = unwrap_backtest_error(error)
+            if isinstance(error, CustomException):
+                if isinstance(cause, BacktestDataError):
+                    raise cause from error
+                strategy_failure = _strategy_failure(error, config)
+                if strategy_failure is not None:
+                    raise strategy_failure from error
+            error.add_note(ENGINE_CAUSE + _engine_message(cause, config.secret_values()))
             raise

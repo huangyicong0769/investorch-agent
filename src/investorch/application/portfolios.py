@@ -4,6 +4,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Iterable
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -43,6 +44,7 @@ from investorch.portfolio import (
     update_portfolio_metadata,
 )
 from investorch.portfolio.domain import LedgerPayload, PortfolioStateWithAttribution
+from investorch.portfolio.ledger import position_transfer_payloads
 from investorch.portfolio.schema import PortfolioConflictError
 
 logger = logging.getLogger(__name__)
@@ -116,6 +118,21 @@ class PortfolioPaths(Protocol):
     def portfolio_db(self) -> Path: ...
 
 
+async def _run_write[T, *Args](operation: Callable[[*Args], T], *args: *Args) -> T:
+    """Hold the caller's mutation lock until the SQLite worker actually exits."""
+    worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, operation, *args)
+    cancelled = None
+    while not worker.done():
+        try:
+            # wait leaves the executor future alone even on repeated cancellation.
+            await asyncio.wait((worker,))
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled from worker.exception()
+    return worker.result()
+
+
 class PortfolioOperations:
     """Manage a ledger through short-lived storage calls on one instance."""
 
@@ -176,7 +193,7 @@ class PortfolioOperations:
                 status=PortfolioStatus.ACTIVE,
                 strategy_binding=strategy_binding,
             )
-            await asyncio.to_thread(create_portfolio, self._database, portfolio)
+            await _run_write(create_portfolio, self._database, portfolio)
         logger.info("Created Portfolio %s", portfolio.id)
         return portfolio
 
@@ -202,7 +219,7 @@ class PortfolioOperations:
                 ),
                 updated_at=datetime.now(UTC),
             )
-            await asyncio.to_thread(update_portfolio_metadata, self._database, updated)
+            await _run_write(update_portfolio_metadata, self._database, updated)
         logger.info("Updated Portfolio %s", portfolio_id)
         return updated
 
@@ -212,7 +229,7 @@ class PortfolioOperations:
             if portfolio.status is PortfolioStatus.ARCHIVED:
                 raise PortfolioAlreadyArchivedError(f"Portfolio is already archived: {portfolio_id}")
             archived = replace(portfolio, status=PortfolioStatus.ARCHIVED, updated_at=datetime.now(UTC))
-            await asyncio.to_thread(update_portfolio_metadata, self._database, archived)
+            await _run_write(update_portfolio_metadata, self._database, archived)
         logger.info("Archived Portfolio %s", portfolio_id)
         return archived
 
@@ -222,7 +239,7 @@ class PortfolioOperations:
             if portfolio.status is PortfolioStatus.ACTIVE:
                 raise PortfolioAlreadyActiveError(f"Portfolio is already active: {portfolio_id}")
             restored = replace(portfolio, status=PortfolioStatus.ACTIVE, updated_at=datetime.now(UTC))
-            await asyncio.to_thread(update_portfolio_metadata, self._database, restored)
+            await _run_write(update_portfolio_metadata, self._database, restored)
         logger.info("Restored Portfolio %s", portfolio_id)
         return restored
 
@@ -472,7 +489,6 @@ class PortfolioOperations:
         destination_portfolio_id: str,
         instrument: InstrumentId,
         quantity: Decimal,
-        transferred_cost: Decimal | None,
         effective_at: datetime | None = None,
         source: str,
         external_ref: str | None = None,
@@ -481,18 +497,8 @@ class PortfolioOperations:
             source_portfolio_id=source_portfolio_id,
             destination_portfolio_id=destination_portfolio_id,
             payload_factory=lambda _source_portfolio, _destination: (
-                PositionTransfer(
-                    instrument,
-                    TransferDirection.OUT,
-                    quantity,
-                    transferred_cost,
-                ),
-                PositionTransfer(
-                    instrument,
-                    TransferDirection.IN,
-                    quantity,
-                    transferred_cost,
-                ),
+                PositionTransfer(instrument, TransferDirection.OUT, quantity, None),
+                PositionTransfer(instrument, TransferDirection.IN, quantity, None),
             ),
             effective_at=effective_at,
             source=source,
@@ -673,8 +679,15 @@ class PortfolioOperations:
                 drafts=resolved_drafts,
                 ledgers=ledgers,
             )
+            if isinstance(entries[0].payload, PositionTransfer):
+                outgoing, incoming = entries
+                source_id = outgoing.portfolio_id
+                debit, credit = await asyncio.to_thread(
+                    position_transfer_payloads, portfolios[source_id], ledgers[source_id], outgoing
+                )
+                entries = replace(outgoing, payload=debit), replace(incoming, payload=credit)
             try:
-                states = await asyncio.to_thread(
+                states = await _run_write(
                     append_ledger_operation,
                     self._database,
                     entries,

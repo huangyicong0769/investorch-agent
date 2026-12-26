@@ -7,6 +7,7 @@ InvestOrch's own code and documentation are licensed under [Apache-2.0](LICENSE)
 | [Logbook](https://github.com/getlogbook/logbook) | RQAlpha execution logs | BSD-3-Clause |
 | [NumPy](https://github.com/numpy/numpy) | Local bundle and numerical data | BSD-3-Clause plus the component notices shipped by NumPy |
 | [Pydantic](https://github.com/pydantic/pydantic) | Settings and request validation | MIT |
+| [PyYAML](https://github.com/yaml/pyyaml) | RQAlpha configuration error locations | MIT |
 | [RQAlpha](https://github.com/ricequant/rqalpha) | Daily backtesting | Ricequant terms below |
 | [RQRisk](https://github.com/ricequant/rqrisk) | Risk calculations installed through RQAlpha | Ricequant terms below |
 | [TOML Kit](https://github.com/python-poetry/tomlkit) | Comment-preserving configuration changes | MIT |

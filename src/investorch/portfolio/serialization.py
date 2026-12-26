@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 
+from investorch.portfolio.basis import Acquisition, Combination, Component, Cost, TransferSnapshot, decimal_value
 from investorch.portfolio.domain import (
     CashAdjustment,
     CashFlow,
@@ -59,8 +61,10 @@ def serialize_ledger_payload(payload: LedgerPayload) -> str:
             "instrument": _serialize_instrument(payload.instrument),
             "kind": "position",
             "quantity": str(payload.quantity),
-            "transferred_cost": _serialize_optional_decimal(payload.transferred_cost),
+            "transferred_cost": serialize_cost(payload.transferred_cost, payload.exact_cost),
         }
+        if payload.snapshot is not None:
+            value["components"] = [_serialize_component(row) for row in payload.snapshot.rows]
     elif isinstance(payload, CashTransfer):
         value = {
             "amount": str(payload.amount),
@@ -172,12 +176,23 @@ def _deserialize_payload(entry_type: LedgerEntryType, value: dict) -> LedgerPayl
 def _deserialize_transfer(value: dict) -> PositionTransfer | CashTransfer:
     kind = value["kind"]
     if kind == "position":
-        _require_exact_keys(value, {"direction", "instrument", "kind", "quantity", "transferred_cost"})
+        keys = {"direction", "instrument", "kind", "quantity", "transferred_cost"}
+        quantity = _deserialize_decimal(value["quantity"])
+        cost = deserialize_cost(value["transferred_cost"])
+        snapshot = None
+        if "components" in value:
+            keys.add("components")
+            if not isinstance(value["components"], list):
+                raise TypeError("transfer components must be an array")
+            snapshot = TransferSnapshot(quantity, tuple(_deserialize_component(row) for row in value["components"]))
+        _require_exact_keys(value, keys)
         return PositionTransfer(
             _deserialize_instrument(value["instrument"]),
             TransferDirection(value["direction"]),
-            _deserialize_decimal(value["quantity"]),
-            _deserialize_optional_decimal(value["transferred_cost"]),
+            quantity,
+            decimal_value(cost) if isinstance(cost, Fraction) else cost,
+            exact_cost=cost if isinstance(cost, Fraction) else None,
+            snapshot=snapshot,
         )
     if kind == "cash":
         _require_exact_keys(value, {"amount", "currency", "direction", "kind"})
@@ -235,3 +250,45 @@ def _deserialize_decimal(value: object) -> Decimal:
 
 def _deserialize_optional_decimal(value: object) -> Decimal | None:
     return None if value is None else _deserialize_decimal(value)
+
+
+def serialize_cost(display: Decimal | None, exact: Cost) -> str | None:
+    """Keep finite decimal text and encode a repeating amount as a reduced fraction."""
+    if exact is None:
+        return None
+    if exact == display:
+        return str(display)
+    # Integer-to-Decimal conversion also works for denominators over 4,300 digits.
+    return f"{Decimal(exact.numerator)}/{Decimal(exact.denominator)}"
+
+
+def deserialize_cost(value: object) -> Decimal | Fraction | None:
+    if not isinstance(value, str) or "/" not in value:
+        return _deserialize_optional_decimal(value)
+    numerator, denominator = value.split("/")
+    if not numerator.isdecimal() or not denominator.isdecimal() or not Decimal(denominator):
+        raise ValueError("expected a non-negative cost with a positive denominator")
+    cost = Fraction(int(Decimal(numerator)), int(Decimal(denominator)))
+    if serialize_cost(decimal_value(cost), cost) != value:
+        raise ValueError("non-canonical fractional cost")
+    return cost
+
+
+def _serialize_component(row: Component) -> list:
+    if isinstance(row, Acquisition):
+        cost = (
+            serialize_cost(decimal_value(row.cost), row.cost)
+            if isinstance(row.cost, Fraction)
+            else _serialize_optional_decimal(row.cost)
+        )
+        return [row.origin, str(row.quantity), cost]
+    return [row.left, str(row.left_quantity), row.right, str(row.right_quantity)]
+
+
+def _deserialize_component(row: object) -> Component:
+    if isinstance(row, list):
+        if len(row) == 3:
+            return Acquisition(row[0], _deserialize_decimal(row[1]), deserialize_cost(row[2]))
+        if len(row) == 4:
+            return Combination(row[0], _deserialize_decimal(row[1]), row[2], _deserialize_decimal(row[3]))
+    raise ValueError("invalid transfer component row")

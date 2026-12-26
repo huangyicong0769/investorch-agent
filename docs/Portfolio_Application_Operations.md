@@ -36,8 +36,11 @@ uses the target's economic time.
 
 Position and cash transfers are paired Portfolio-to-Portfolio commands. They append `OUT` and `IN` entries
 with one operation identity through one persistence transaction, so both sides commit or roll back together.
-Both Portfolios must be active, distinct, and use the same base currency. Position quantity and transferred
-cost are caller-supplied business facts; the application layer performs no cost inference or FX conversion.
+Both Portfolios must be active, distinct, and use the same base currency. Supply the instrument and quantity
+for a position transfer. Core derives the proportional cost and freezes the incoming components. After resolving
+all VOID relationships, replay stops just before the proposed source entry's economic instant and sequence
+to compute its cost. The transaction then checks the complete histories of both Portfolios, including later
+sales that a backdated transfer could invalidate.
 
 ## Ledger metadata and time
 
@@ -52,9 +55,9 @@ while each Portfolio in a transfer has an independent sequence.
 
 If the persistence layer reports that persisted append order advanced before commit, the application layer
 re-reads every affected Ledger, re-resolves implicit account locations, assigns new sequences, and retries the
-whole business operation. Operation identity, entry identities, payloads, source, external reference, and
-timestamps remain stable. Only this typed sequence conflict is retryable, for at most three total append
-attempts and without backoff; exhaustion raises a typed application error.
+whole business operation. Operation identity, entry identities, user inputs, source, external reference and
+timestamps remain stable. Each attempt derives the transfer cost and snapshot from the newly read Ledger.
+Only a sequence conflict is retryable. The third failed attempt raises a typed application error.
 
 ## Account location
 
@@ -66,8 +69,9 @@ command time even if a competing write changed the account location.
 
 ## Coordination between callers
 
-Each service instance holds its own asynchronous mutation lock. The SQLite transaction covers one
-ledger operation and its projections. Keep independent writers sequential when archiving,
+Each service instance holds its own asynchronous mutation lock until a submitted write finishes,
+even if its caller cancels the request. A cancelled operation may have committed. The SQLite
+transaction covers one ledger operation and its projections. Keep independent writers sequential when archiving,
 renaming and recording entries. A check made in one process may become stale before a later write.
 If a receipt is missing, compare the ledger before considering another submission.
 

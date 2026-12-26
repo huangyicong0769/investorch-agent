@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
+from investorch.portfolio.basis import Acquisition, Position, TransferSnapshot, add_cost, decimal_value
 from investorch.portfolio.domain import (
     CashAdjustment,
     CashFlow,
@@ -10,6 +14,7 @@ from investorch.portfolio.domain import (
     CurrencyMismatchError,
     HoldingState,
     Income,
+    InstrumentId,
     InsufficientPositionError,
     InvalidLedgerError,
     InvalidVoidError,
@@ -29,6 +34,16 @@ from investorch.portfolio.domain import (
     Void,
 )
 
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+type _EconomicKey = tuple[datetime | timedelta, int]
+
+
+def _economic_key(entry: LedgerEntry) -> _EconomicKey:
+    # A UTC-relative duration respects fold and can extend past the calendar limits.
+    # Keep naive wall times comparable only with other naive times.
+    when = entry.effective_at
+    return (when if when.utcoffset() is None else when - _UTC_EPOCH, entry.sequence)
+
 
 def project_portfolio(portfolio: Portfolio, entries: Iterable[LedgerEntry]) -> PortfolioState:
     """Return aggregate state, preserving legacy unallocated accounting."""
@@ -43,6 +58,110 @@ def project_portfolio_with_attribution(
     Cost is local to an account: a sale never consumes another account's basis.
     Unknown cost in any remaining slice makes aggregate cost unknown.
     """
+    slices = _replay(portfolio, entries)
+    accounts = {
+        account_id: PortfolioAccountState(
+            portfolio.id,
+            account_id,
+            {instrument: _holding(instrument, position) for instrument, position in account.positions.items()},
+            _cash_values(account.cash),
+        )
+        for account_id, account in slices.items()
+        if account.positions or account.cash
+    }
+    return PortfolioStateWithAttribution(aggregate_accounts(portfolio.id, accounts.values()), accounts)
+
+
+def _holding(instrument: InstrumentId, position: Position) -> HoldingState:
+    basis = position.basis
+    if isinstance(basis, Acquisition) and position.quantity == basis.quantity and not isinstance(basis.cost, Fraction):
+        return HoldingState(instrument, basis.quantity, basis.cost)
+    return HoldingState.from_exact(instrument, decimal_value(position.quantity), position.cost)
+
+
+def aggregate_accounts(portfolio_id: str, accounts: Iterable[PortfolioAccountState]) -> PortfolioState:
+    """Sum the exact bases in the same way for projection and on-disk verification."""
+    holdings: dict[InstrumentId, HoldingState] = {}
+    cash: _Cash = {}
+    for account in accounts:
+        for instrument, holding in account.holdings.items():
+            current = holdings.get(instrument)
+            if current is None:
+                holdings[instrument] = holding
+            else:
+                quantity = Fraction(current.quantity) + Fraction(holding.quantity)
+                cost = add_cost(current.exact_cost, holding.exact_cost)
+                holdings[instrument] = HoldingState.from_exact(instrument, decimal_value(quantity), cost)
+        for currency, amount in account.cash.items():
+            _add_cash(cash, currency, Fraction(amount), _places(amount))
+    return PortfolioState(portfolio_id, holdings, _cash_values(cash))
+
+
+# Retain input decimal places for the cash receipt independently of arithmetic.
+type _Cash = dict[str, tuple[Fraction, int]]
+
+
+def _places(value: Decimal) -> int:
+    return -value.as_tuple().exponent
+
+
+def _add_cash(cash: _Cash, currency: str, amount: Fraction, places: int) -> None:
+    current, scale = cash.get(currency, (Fraction(), 0))
+    cash[currency] = current + amount, max(scale, places)
+
+
+def _cash_values(cash: _Cash) -> dict[str, Decimal]:
+    return {currency: decimal_value(amount, places=scale) for currency, (amount, scale) in cash.items()}
+
+
+@dataclass
+class _Account:
+    positions: dict[InstrumentId, Position] = field(default_factory=dict)
+    cash: _Cash = field(default_factory=dict)
+
+    def add(self, instrument: InstrumentId, incoming: Position) -> None:
+        current = self.positions.get(instrument)
+        self.positions[instrument] = incoming if current is None else current.join(incoming)
+
+    def remove(self, instrument: InstrumentId, quantity: Decimal) -> Position:
+        current = self.positions.get(instrument)
+        if current is None or current.quantity < quantity:
+            raise InsufficientPositionError(f"insufficient position for {instrument.code} on {instrument.market}")
+        remaining, removed = current.split(Fraction(quantity))
+        if remaining is None:
+            del self.positions[instrument]
+        else:
+            self.positions[instrument] = remaining
+        return removed
+
+
+def position_transfer_payloads(
+    portfolio: Portfolio, entries: Iterable[LedgerEntry], outgoing: LedgerEntry
+) -> tuple[PositionTransfer, PositionTransfer]:
+    """Freeze the proportional basis immediately before this proposed source entry."""
+    intent = outgoing.payload
+    if not isinstance(intent, PositionTransfer) or intent.direction is not TransferDirection.OUT:
+        raise InvalidLedgerError("expected an outgoing position transfer")
+    accounts = _replay(portfolio, entries, before=_economic_key(outgoing))
+    account = accounts.get(outgoing.broker_account_id, _Account())
+    removed = account.remove(intent.instrument, intent.quantity)
+    cost = None if removed.cost is None else decimal_value(removed.cost)
+    return (
+        PositionTransfer(intent.instrument, TransferDirection.OUT, intent.quantity, cost, exact_cost=removed.cost),
+        PositionTransfer(
+            intent.instrument,
+            TransferDirection.IN,
+            intent.quantity,
+            cost,
+            exact_cost=removed.cost,
+            snapshot=TransferSnapshot.capture(removed),
+        ),
+    )
+
+
+def _replay(
+    portfolio: Portfolio, entries: Iterable[LedgerEntry], *, before: _EconomicKey | None = None
+) -> dict[str | None, _Account]:
     ledger = tuple(entries)
     _validate_entry_types(ledger)
     voided_entry_ids = _resolve_voids(ledger)
@@ -53,26 +172,16 @@ def project_portfolio_with_attribution(
             for entry in ledger
             if entry.entry_id not in voided_entry_ids and entry.entry_type is not LedgerEntryType.VOID
         ),
-        key=lambda entry: (entry.effective_at, entry.sequence),
+        key=_economic_key,
     )
 
-    slices: dict[str | None, tuple[dict, dict[str, Decimal]]] = {}
+    slices: dict[str | None, _Account] = {}
     for entry in active_entries:
-        holdings, cash = slices.setdefault(entry.broker_account_id, ({}, {}))
-        _apply_entry(portfolio, entry, holdings, cash)
-
-    accounts = {
-        account_id: PortfolioAccountState(portfolio.id, account_id, holdings, cash)
-        for account_id, (holdings, cash) in slices.items()
-    }
-    aggregate_holdings: dict = {}
-    aggregate_cash: dict[str, Decimal] = {}
-    for state in accounts.values():
-        for instrument, holding in state.holdings.items():
-            _add_position(aggregate_holdings, instrument, holding.quantity, holding.total_cost)
-        for currency, amount in state.cash.items():
-            _add_cash(aggregate_cash, currency, amount)
-    return PortfolioStateWithAttribution(PortfolioState(portfolio.id, aggregate_holdings, aggregate_cash), accounts)
+        if before is not None and _economic_key(entry) >= before:
+            break
+        account = slices.setdefault(entry.broker_account_id, _Account())
+        _apply_entry(portfolio, entry, account)
+    return slices
 
 
 def _validate_entry_types(ledger: tuple[LedgerEntry, ...]) -> None:
@@ -130,115 +239,56 @@ def _resolve_voids(ledger: tuple[LedgerEntry, ...]) -> set[str]:
     return voided_entry_ids
 
 
-def _apply_entry(
-    portfolio: Portfolio,
-    entry: LedgerEntry,
-    holdings: dict,
-    cash: dict[str, Decimal],
-) -> None:
+def _apply_entry(portfolio: Portfolio, entry: LedgerEntry, account: _Account) -> None:
     payload = entry.payload
+    cash = account.cash
     if isinstance(payload, OpeningPosition):
-        _add_position(holdings, payload.instrument, payload.quantity, payload.total_cost)
+        account.add(payload.instrument, Position.acquire(entry.entry_id, payload.quantity, payload.total_cost))
     elif isinstance(payload, OpeningCash | CashFlow):
-        _add_cash(cash, payload.currency, payload.amount)
+        _add_cash(cash, payload.currency, Fraction(payload.amount), _places(payload.amount))
     elif isinstance(payload, Trade):
-        _apply_trade(portfolio, holdings, cash, payload)
+        _apply_trade(portfolio, account, entry.entry_id, payload)
     elif isinstance(payload, Income):
-        _add_cash(cash, payload.currency, payload.gross_amount - payload.tax - payload.other_fee)
+        net = Fraction(payload.gross_amount) - Fraction(payload.tax) - Fraction(payload.other_fee)
+        _add_cash(
+            cash, payload.currency, net, max(map(_places, (payload.gross_amount, payload.tax, payload.other_fee)))
+        )
     elif isinstance(payload, PositionTransfer):
-        _apply_position_transfer(holdings, payload)
+        if payload.direction is TransferDirection.IN:
+            incoming = (
+                payload.snapshot.position
+                if payload.snapshot is not None
+                else Position.acquire(entry.entry_id, payload.quantity, payload.exact_cost)
+            )
+            account.add(payload.instrument, incoming)
+        else:
+            account.remove(payload.instrument, payload.quantity)
     elif isinstance(payload, CashTransfer):
-        sign = Decimal(1) if payload.direction is TransferDirection.IN else Decimal(-1)
-        _add_cash(cash, payload.currency, sign * payload.amount)
+        amount = Fraction(payload.amount)
+        if payload.direction is TransferDirection.OUT:
+            amount = -amount
+        _add_cash(cash, payload.currency, amount, _places(payload.amount))
     elif isinstance(payload, PositionAdjustment):
         if payload.resulting_quantity == 0:
-            holdings.pop(payload.instrument, None)
+            account.positions.pop(payload.instrument, None)
         else:
-            holdings[payload.instrument] = HoldingState(
-                instrument=payload.instrument,
-                quantity=payload.resulting_quantity,
-                total_cost=payload.resulting_total_cost,
+            account.positions[payload.instrument] = Position.acquire(
+                entry.entry_id, payload.resulting_quantity, payload.resulting_total_cost
             )
     elif isinstance(payload, CashAdjustment):
-        cash[payload.currency] = payload.resulting_amount
+        cash[payload.currency] = Fraction(payload.resulting_amount), _places(payload.resulting_amount)
 
 
-def _apply_trade(portfolio: Portfolio, holdings: dict, cash: dict[str, Decimal], trade: Trade) -> None:
-    gross = trade.quantity * trade.price
-    fees = trade.commission + trade.tax + trade.other_fee
+def _apply_trade(portfolio: Portfolio, account: _Account, entry_id: str, trade: Trade) -> None:
+    gross = Fraction(trade.quantity) * Fraction(trade.price)
+    fees = Fraction(trade.commission) + Fraction(trade.tax) + Fraction(trade.other_fee)
+    places = max(
+        _places(trade.quantity) + _places(trade.price), *map(_places, (trade.commission, trade.tax, trade.other_fee))
+    )
     if trade.side is TradeSide.BUY:
-        _add_position(holdings, trade.instrument, trade.quantity, gross + fees)
-        _add_cash(cash, portfolio.base_currency, -(gross + fees))
-        return
-
-    _remove_average_cost_position(holdings, trade.instrument, trade.quantity)
-    _add_cash(cash, portfolio.base_currency, gross - fees)
-
-
-def _add_position(holdings: dict, instrument, quantity: Decimal, added_cost: Decimal | None) -> None:
-    current = holdings.get(instrument)
-    if current is None:
-        holdings[instrument] = HoldingState(instrument=instrument, quantity=quantity, total_cost=added_cost)
-        return
-
-    total_cost = None if current.total_cost is None or added_cost is None else current.total_cost + added_cost
-    holdings[instrument] = HoldingState(
-        instrument=instrument,
-        quantity=current.quantity + quantity,
-        total_cost=total_cost,
-    )
-
-
-def _remove_average_cost_position(holdings: dict, instrument, quantity: Decimal) -> None:
-    current = _require_sufficient_position(holdings, instrument, quantity)
-    if current.quantity == quantity:
-        del holdings[instrument]
-        return
-
-    remaining_cost = None
-    if current.total_cost is not None:
-        remaining_cost = current.total_cost - current.average_cost * quantity
-    holdings[instrument] = HoldingState(
-        instrument=instrument,
-        quantity=current.quantity - quantity,
-        total_cost=remaining_cost,
-    )
-
-
-def _apply_position_transfer(holdings: dict, transfer: PositionTransfer) -> None:
-    if transfer.direction is TransferDirection.IN:
-        _add_position(holdings, transfer.instrument, transfer.quantity, transfer.transferred_cost)
-        return
-
-    current = _require_sufficient_position(holdings, transfer.instrument, transfer.quantity)
-    if current.quantity == transfer.quantity:
-        if (
-            current.total_cost is not None
-            and transfer.transferred_cost is not None
-            and current.total_cost != transfer.transferred_cost
-        ):
-            raise InvalidLedgerError("a full position transfer must move the full known cost")
-        del holdings[transfer.instrument]
-        return
-
-    remaining_cost = None
-    if current.total_cost is not None and transfer.transferred_cost is not None:
-        if transfer.transferred_cost > current.total_cost:
-            raise InvalidLedgerError("transferred cost exceeds the Holding total cost")
-        remaining_cost = current.total_cost - transfer.transferred_cost
-    holdings[transfer.instrument] = HoldingState(
-        instrument=transfer.instrument,
-        quantity=current.quantity - transfer.quantity,
-        total_cost=remaining_cost,
-    )
-
-
-def _require_sufficient_position(holdings: dict, instrument, quantity: Decimal) -> HoldingState:
-    current = holdings.get(instrument)
-    if current is None or current.quantity < quantity:
-        raise InsufficientPositionError(f"insufficient position for {instrument.code} on {instrument.market}")
-    return current
-
-
-def _add_cash(cash: dict[str, Decimal], currency: str, amount: Decimal) -> None:
-    cash[currency] = cash.get(currency, Decimal(0)) + amount
+        cost = gross + fees
+        account.add(trade.instrument, Position.acquire(entry_id, trade.quantity, decimal_value(cost, places=places)))
+        _add_cash(account.cash, portfolio.base_currency, -cost, places)
+    else:
+        account.remove(trade.instrument, trade.quantity)
+        _add_cash(account.cash, portfolio.base_currency, gross - fees, places)

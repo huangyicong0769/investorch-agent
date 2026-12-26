@@ -39,7 +39,7 @@ Run `investorch portfolio` followed by one row below. Names can repeat. Resolve 
 | `adjust-cash ID --input FILE` | Supply `resulting_amount` and `reason`. |
 | `correct ID --input FILE` | Supply `target_entry_id`, `reason` and one `replacement` object. |
 | `transfer-cash FROM_ID TO_ID --input FILE` | Move `amount` between distinct active portfolios with the same currency. |
-| `transfer-position FROM_ID TO_ID --input FILE` | Move `code`, `market`, `quantity` and `transferred_cost`. The transferred cost can be null for unknown cost. |
+| `transfer-position FROM_ID TO_ID --input FILE` | Supply `code`, `market` and `quantity`. Core derives the proportional cost at the effective time. Both ledger entries report `transferred_cost`, which may be null. |
 
 Set a binding with both `--strategy-path filename.py` and `--strategy-params parameters.json`. The parameter file must contain one JSON object. Binding a path saves metadata without running code. Clearing a field and simultaneously assigning it is invalid.
 
@@ -69,6 +69,12 @@ investorch backtest show "$RUN_ID" --json
 
 Read `RUN_ID` from the run response. `inspect` without symbols reports aggregate stock coverage. The CNEquity overlay does not support this inspection. Runs execute Python with the caller's permissions. Keep the source and data unchanged until completion. A successful execution may still contain warnings, rejected orders or no fills. Check `diagnostics` and the local CSVs. `show` reads saved artifacts without rerunning the strategy. A historical run can lack diagnostics.
 
+Compare the parameters Core sent in `runtime` with [RQAlpha's initialized settings](Configuration.md#checking-the-engine)
+in `engine_runtime`. Check `engine_runtime.stock_cost.min_commission` for the stock fee model's minimum.
+An unavailable observation is null. A failed run can include the engine's reason, run ID and artifact paths.
+If RQAlpha cannot parse its YAML configuration, the error reports the location when available and omits
+the configuration text. Inspect the local configuration before resubmitting the run.
+
 ## Output and recovery
 
 Native commands with `--json` write a single UTF-8 document. Read `schema_version` and `ok` first. A successful response contains `data`. A failure includes `error.code`, `message`, `details` and `retryable`. Logs and operator guidance use stderr. An example of an empty result follows.
@@ -86,4 +92,6 @@ Native commands with `--json` write a single UTF-8 document. Read `schema_versio
 | 4 | Inspect current state and the error code. Never assume a busy or conflicted operation can be repeated safely. |
 | 5 | Inspect data and strategy errors. For a run that started, check `error.details.run_id` and the saved artifacts. |
 
-Older management formats are preserved. `doctor --json` and `upgrade check --json` report `scope`, `checks` and `exit_code` (0 healthy, 1 warning or unknown, 2 error). `migrate portfolio` emits its migration report and exits 1 when blocked. [Backup](Backup_and_Recovery.md) emits `path`, `verified` or `restored` with `manifest`. `investorch --root DIR data ...` passes everything after `data` to an independently installed CNEquity process in DIR. Its output and status belong to that CLI.
+Older management formats are preserved. `doctor --json` and `upgrade check --json` report `scope`, `checks` and `exit_code` (0 healthy, 1 warning or unknown, 2 error). `migrate portfolio` emits its migration report and exits 1 when blocked. [Backup](Backup_and_Recovery.md) emits `path`, `verified` or `restored` with `manifest`.
+
+`investorch --root DIR data ...` passes everything after `data` to an independently installed CNEquity process in the existing directory DIR. Its output and status belong to that CLI. This command neither initializes an instance nor opens the Portfolio database.

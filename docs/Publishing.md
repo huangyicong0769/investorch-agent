@@ -12,7 +12,7 @@ uv sync --locked --dev
 uv run --locked ruff format --check .
 uv run --locked ruff check .
 uv run --locked pytest
-uv run --no-project python scripts/check_release.py --tag v0.4.0
+uv run --no-project python scripts/check_release.py --tag v0.4.1
 OUT="$(mktemp -d)"
 uv build --no-sources --out-dir "$OUT"
 uv run --no-project python scripts/check_distributions.py "$OUT"

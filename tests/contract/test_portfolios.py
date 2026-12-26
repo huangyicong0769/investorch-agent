@@ -1,11 +1,123 @@
 """Exercise the public asynchronous portfolio API with a local ledger."""
 
+import asyncio
+import sqlite3
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from investorch import api as io
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("0001-01-01T00:00:00+08:00", "0001-01-01T00:00:00+07:00"),
+        ("9999-12-31T23:59:59-07:00", "9999-12-31T23:59:59-08:00"),
+    ],
+)
+async def test_economic_instants_can_cross_the_limits_of_the_utc_calendar(tmp_path, first, second):
+    core = io.init_core(root=tmp_path)
+    ops = core.portfolios
+    portfolio = await ops.create(name="Boundary", base_currency="CNY")
+    await ops.record_cash_flow(
+        portfolio.id, amount=Decimal(5), effective_at=datetime.fromisoformat(second), source="fixture"
+    )
+    await ops.adjust_cash(
+        portfolio.id,
+        resulting_amount=Decimal(100),
+        reason="statement",
+        effective_at=datetime.fromisoformat(first),
+        source="fixture",
+    )
+    assert io.rebuild_portfolio_projection(core.config.portfolio_db, portfolio.id).cash == {"CNY": Decimal(105)}
+    assert [e.effective_at.isoformat() for e in await ops.list_ledger(portfolio.id)] == [second, first]
+
+
+async def test_fall_back_hour_uses_the_same_economic_order_before_and_after_reload(tmp_path):
+    core = io.init_core(root=tmp_path)
+    portfolio = await core.portfolios.create(name="DST", base_currency="CNY")
+    db = core.config.portfolio_db
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 50, tzinfo=zone, fold=0)
+    second = datetime(2026, 11, 1, 1, 10, tzinfo=zone, fold=1)
+    entries = [
+        io.LedgerEntry(
+            "set",
+            "opening",
+            portfolio.id,
+            1,
+            io.LedgerEntryType.ADJUSTMENT,
+            first,
+            second,
+            "fixture",
+            io.CashAdjustment("CNY", Decimal(100), "statement"),
+        ),
+        io.LedgerEntry(
+            "in",
+            "opening",
+            portfolio.id,
+            2,
+            io.LedgerEntryType.CASH_FLOW,
+            second,
+            second,
+            "fixture",
+            io.CashFlow("CNY", Decimal(5)),
+        ),
+    ]
+    committed = io.append_ledger_operation(db, entries)[portfolio.id]
+    rebuilt = io.rebuild_portfolio_projection(db, portfolio.id)
+    assert committed.cash == rebuilt.cash == {"CNY": Decimal(105)}
+    ledger = io.list_ledger_entries(db, portfolio.id)
+    assert [e.effective_at.isoformat() for e in ledger] == [first.isoformat(), second.isoformat()]
+
+
+@pytest.mark.parametrize("operation", ["rename", "cash"])
+async def test_cancelling_a_writer_cannot_release_the_next_mutation_early(tmp_path, monkeypatch, operation):
+    ops = io.init_core(root=tmp_path).portfolios
+    portfolio = await ops.create(name="Original", base_currency="CNY")
+    started, resume = threading.Event(), threading.Event()
+    connect = sqlite3.connect
+
+    def pause_first_write(statement):
+        if statement == "BEGIN IMMEDIATE" and not started.is_set():
+            started.set()
+            resume.wait(10)
+
+    def connected(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(pause_first_write)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", connected)
+    pending = asyncio.create_task(
+        ops.update_metadata(portfolio.id, name="Renamed")
+        if operation == "rename"
+        else ops.record_cash_flow(portfolio.id, amount=Decimal("7"), source="fixture")
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        pending.cancel()
+        await asyncio.sleep(0)
+        archive = asyncio.create_task(ops.archive(portfolio.id))
+        pending.cancel()
+        await asyncio.sleep(0)
+        completed_early = pending.done()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await archive
+    assert not completed_early
+    stored = await ops.get(portfolio.id)
+    assert stored.status is io.PortfolioStatus.ARCHIVED
+    if operation == "rename":
+        assert stored.name == "Renamed"
+    else:
+        assert (await ops.get_state(portfolio.id)).cash == {"CNY": Decimal("7")}
 
 
 async def test_async_portfolio_workflow(tmp_path):
@@ -65,11 +177,11 @@ async def test_async_portfolio_workflow(tmp_path):
     await operations.adjust_cash(first.id, resulting_amount=money("8.4321"), reason="survey", **source)
     pair = dict(source_portfolio_id=first.id, destination_portfolio_id=second.id, **source)
     with pytest.raises(io.InsufficientPositionError):
-        await operations.transfer_position(**pair, instrument=stock, quantity=money("21"), transferred_cost=None)
+        await operations.transfer_position(**pair, instrument=stock, quantity=money("21"))
     assert await operations.list_ledger(second.id) == []
     assert len(await operations.list_ledger(first.id)) == 10
     for result in [
-        await operations.transfer_position(**pair, instrument=stock, quantity=money("1"), transferred_cost=None),
+        await operations.transfer_position(**pair, instrument=stock, quantity=money("1")),
         await operations.transfer_cash(**pair, amount=money("1.1234")),
     ]:
         assert [x.portfolio_id for x in result.entries] == [first.id, second.id]

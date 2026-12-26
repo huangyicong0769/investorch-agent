@@ -193,8 +193,7 @@ def validate_integrity(connection: sqlite3.Connection) -> None:
 
 
 def validate_projections(connection: sqlite3.Connection) -> None:
-    from decimal import Decimal
-
+    from investorch.portfolio.ledger import aggregate_accounts
     from investorch.portfolio.storage import _get_portfolio_state_with_attribution
 
     old_factory = connection.row_factory
@@ -202,21 +201,7 @@ def validate_projections(connection: sqlite3.Connection) -> None:
     try:
         for (portfolio_id,) in connection.execute("SELECT portfolio_id FROM portfolios"):
             state = _get_portfolio_state_with_attribution(connection, portfolio_id)
-            cash, holdings = {}, {}
-            for account in state.accounts.values():
-                for currency, amount in account.cash.items():
-                    cash[currency] = cash.get(currency, Decimal(0)) + amount
-                for instrument, holding in account.holdings.items():
-                    quantity, cost = holdings.get(instrument, (Decimal(0), Decimal(0)))
-                    holdings[instrument] = (
-                        quantity + holding.quantity,
-                        None if cost is None or holding.total_cost is None else cost + holding.total_cost,
-                    )
-            aggregate = {
-                instrument: (holding.quantity, holding.total_cost)
-                for instrument, holding in state.aggregate.holdings.items()
-            }
-            if cash != state.aggregate.cash or holdings != aggregate:
+            if aggregate_accounts(portfolio_id, state.accounts.values()) != state.aggregate:
                 raise PortfolioSchemaError(f"Aggregate/account projection mismatch for Portfolio {portfolio_id}")
     finally:
         connection.row_factory = old_factory

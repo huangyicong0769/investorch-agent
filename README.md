@@ -8,7 +8,7 @@ InvestOrch keeps a local investment ledger and runs daily stock backtests with R
 
 ## Try a local ledger
 
-Use Python 3.12–3.14 on macOS or Linux. From a source checkout, install the locked development environment with `uv sync --locked --dev` and activate it with `source .venv/bin/activate`. To install a built wheel as a standalone tool, run `uv tool install /absolute/path/to/investorch-0.4.0-py3-none-any.whl`.
+Use Python 3.12–3.14 on macOS or Linux. From a source checkout, install the locked development environment with `uv sync --locked --dev` and activate it with `source .venv/bin/activate`. To install a built wheel as a standalone tool, run `uv tool install /absolute/path/to/investorch-0.4.1-py3-none-any.whl`.
 
 The following example uses a new temporary directory. It records a fictional completed trade locally. It never sends an order.
 
@@ -30,10 +30,10 @@ The second entry leaves 8,975.00 CNY in cash and 100 shares with a total cost of
 ## Workflows
 
 - **Portfolio accounting** supports opening balances, realized trades, income, flows, adjustments, paired transfers, append-only corrections and archive or restore. See the [domain model](docs/Portfolio_Domain_Model.md) and [storage rules](docs/Portfolio_Persistence.md).
-- **Backtests** inspect a local bundle, run a trusted Workspace strategy and reopen saved runs. Review effective inputs, trades and diagnostics before interpreting a result. [Configuration](docs/Configuration.md) covers paths, overrides and optional CNEquity support.
+- **Backtests** inspect a local bundle, run a trusted Workspace strategy and reopen saved runs. Compare the request with the initialized engine, trades and diagnostics before interpreting a result. [Configuration](docs/Configuration.md) covers paths, overrides and optional CNEquity support.
 - **Maintenance** includes read-only diagnostics, explicit instance adoption, schema migration and [offline backup and recovery](docs/Backup_and_Recovery.md). The default root is `~/.investorch`. Use an absolute `--root` for a separate instance.
 - **Agent workflows** live in [investorch-skills](https://github.com/huangyicong0769/investorch-skills). They use the same public commands. [InvestOrch Harness](https://github.com/huangyicong0769/investorch-harness) maintains the original Agent runtime, TUI, Web client and sessions separately.
 
 Run `investorch version --json` for capabilities, `investorch portfolio --help` for commands and `investorch doctor --json` for business checks. Keep writers sequential during archive and accounting changes. A local shell has the user's file permissions. Confirm mutations and the execution of trusted Python in the calling host.
 
-See [0.4.0 changes](docs/releases/0.4.0.md), [tests](tests/README.md), [publishing](docs/Publishing.md), [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). RQAlpha and RQRisk have their own license terms.
+See [0.4.1 changes](docs/releases/0.4.1.md), [tests](tests/README.md), [publishing](docs/Publishing.md), [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). RQAlpha and RQRisk have their own license terms.
